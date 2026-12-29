@@ -11,39 +11,44 @@
 
 ///|
 #warnings("-unnecessary_annotation")
+#derive(ToJson, FromJson, Eq, Debug)
 struct Todo {
   id : Int32
   title : String
   done : Bool
-} derive(ToJson, FromJson, Eq, Debug)
+}
 
 ///|
 #warnings("-unnecessary_annotation")
+#derive(ToJson, FromJson)
 struct CreateTodo {
   title : String
-} derive(ToJson, FromJson)
+}
 
 ///|
 #warnings("-unnecessary_annotation")
+#derive(ToJson, FromJson, Eq, Debug)
 struct UserProfile {
   id : Int32
   name : String
   email : String
   tags : Array[String]
-} derive(ToJson, FromJson, Eq, Debug)
+}
 
 ///|
 #warnings("-unnecessary_annotation")
+#derive(FromJson)
 struct ApiErrorWrapper {
   error : ApiErrorDetail
-} derive(FromJson)
+}
 
 ///|
 #warnings("-unnecessary_annotation")
+#derive(FromJson)
 struct ApiErrorDetail {
   status : Int32
   message : String
-} derive(FromJson)
+}
 
 // ---- Build an app (what AI agents write) ----
 

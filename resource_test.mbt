@@ -1,15 +1,17 @@
 ///|
 #warnings("-unnecessary_annotation")
+#derive(ToJson, FromJson, Eq, Debug)
 struct ResourceItem {
   id : Int32
   name : String
-} derive(ToJson, FromJson, Eq, Debug)
+}
 
 ///|
 #warnings("-unnecessary_annotation")
+#derive(FromJson, ToJson)
 struct CreateItem {
   name : String
-} derive(FromJson, ToJson)
+}
 
 ///|
 async test "resource registers all CRUD routes" {

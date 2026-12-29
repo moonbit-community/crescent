@@ -5,32 +5,32 @@
 /// - `static_routes` — `Map[method, Map[path, handler]]` for O(1) static lookup
 /// - `dynamic_routes` — radix tree for O(path_length) dynamic lookup
 /// - `route_keys` — flat list of `(method, path)` for introspection via `routes()`
-pub struct App {
+struct App {
   /// Path prefix prepended to all routes in this app/group.
-  priv base_path : String
+  base_path : String
   /// Flat list of `(method, path)` for introspection via `routes()`.
-  priv route_keys : Array[(String, String)]
+  route_keys : Array[(String, String)]
   /// Ordered middleware list; each entry is `(base_path_scope, middleware)`.
-  priv middlewares : Array[(String, Middleware)]
+  middlewares : Array[(String, Middleware)]
   /// O(1) lookup for fixed paths: `Map[method, Map[path, handler]]`.
-  priv static_routes : Map[String, Map[String, HttpHandler]]
+  static_routes : Map[String, Map[String, HttpHandler]]
   /// O(path_length) lookup for parameterized paths (`:param`, `*`, `**`).
-  priv dynamic_routes : @router.RadixRouter[HttpHandler]
+  dynamic_routes : @router.RadixRouter[HttpHandler]
   /// O(1) lookup for fixed WebSocket paths.
-  priv ws_static_routes : Map[String, @ws.WebSocketHandler]
+  ws_static_routes : Map[String, @ws.WebSocketHandler]
   /// O(path_length) lookup for parameterized WebSocket paths.
   /// Uses `"WS"` as a synthetic method key for consistent precedence with HTTP routes.
-  priv ws_dynamic_routes : @router.RadixRouter[@ws.WebSocketHandler]
+  ws_dynamic_routes : @router.RadixRouter[@ws.WebSocketHandler]
   /// Unique ID scoping the native WebSocket hub for this app instance.
-  priv ws_runtime_id : String
+  ws_runtime_id : String
   /// Catch-all handler for URLs that match no registered route, set via
   /// `set_not_found_handler`. Tried after the scoped list below misses.
-  priv mut not_found_handler : HttpHandler?
+  mut not_found_handler : HttpHandler?
   /// Path-scoped not-found handlers contributed by `App::group` merges,
   /// stored as `(absolute_prefix, handler)`. At dispatch time the
   /// longest matching prefix wins, so `/api/v1` beats `/api` regardless
   /// of registration order.
-  priv scoped_not_found_handlers : Array[(String, HttpHandler)]
+  scoped_not_found_handlers : Array[(String, HttpHandler)]
 }
 
 ///|

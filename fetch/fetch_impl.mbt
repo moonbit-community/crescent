@@ -277,11 +277,13 @@ pub async fn fetch(
     err => raise FetchError::RequestFailed("\{err}")
   }
   defer client.close()
+  let async_req_headers : Map[@http.CaseInsensitiveString, String] = Map([])
+  req_headers.each((k, v) => async_req_headers.set(CaseInsensitiveString(k), v))
   let response = try {
     client.request(
       request_method_to_async(http_method),
       path,
-      extra_headers=req_headers,
+      extra_headers=async_req_headers,
     )
     match req_body {
       Some(body_bytes) => client.write(body_bytes)
@@ -294,9 +296,11 @@ pub async fn fetch(
   let response_body = client.read_all().binary() catch {
       err => raise FetchError::RequestFailed("\{err}")
     }
+  let response_headers : Map[String, String] = Map([])
+  response.headers.each((k, v) => response_headers.set(k.0.to_lower(), v))
   HttpResponse(
     status_code=@core.StatusCode::from_int(response.code),
-    headers=@httputil.copy_headers(response.headers),
+    headers=response_headers,
     raw_body=response_body,
   )
 }

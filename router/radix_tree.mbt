@@ -206,11 +206,11 @@ fn[T] search_segments(
 
 ///|
 /// A per-method radix tree router that provides O(path_length) route lookup.
-pub struct RadixRouter[T] {
+struct RadixRouter[T] {
   /// Per-method radix trees: `Map[method, root_node]`.
-  priv trees : Map[String, RadixNode[T]]
+  trees : Map[String, RadixNode[T]]
   /// Fallback list for patterns the radix tree cannot represent (e.g., `/**/meta`).
-  priv fallback_routes : Map[String, Array[(CompiledRoute, T)]]
+  fallback_routes : Map[String, Array[(CompiledRoute, T)]]
 }
 
 ///|

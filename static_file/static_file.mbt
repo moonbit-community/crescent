@@ -7,9 +7,9 @@ using @crescent {trait ServeStaticProvider, trait Responder}
 /// A file-system-backed provider for serving static assets. Implements the
 /// `ServeStaticProvider` trait to resolve asset metadata and contents from a
 /// directory on disk.
-pub struct StaticFileProvider {
+struct StaticFileProvider {
   /// Root directory path on disk from which files are served.
-  priv path : String
+  path : String
 }
 
 ///|

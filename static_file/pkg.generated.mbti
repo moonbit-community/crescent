@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "bobzhang/crescent/static_file"
 
 import {
@@ -11,9 +11,7 @@ import {
 // Errors
 
 // Types and methods
-pub struct StaticFileProvider {
-  // private fields
-}
+type StaticFileProvider
 pub fn StaticFileProvider::StaticFileProvider(path~ : String) -> Self
 pub async fn StaticFileProvider::get_contents(Self, String) -> &@core.Responder noraise
 pub fn StaticFileProvider::get_encodings(Self) -> Map[String, String]

@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "bobzhang/crescent/test_client"
 
 import {
@@ -13,9 +13,7 @@ import {
 // Errors
 
 // Types and methods
-pub struct TestClient {
-  // private fields
-}
+type TestClient
 pub fn TestClient::TestClient(@crescent.App) -> Self
 pub async fn TestClient::delete(Self, String, headers? : Map[String, String]) -> TestResponse
 pub async fn TestClient::get(Self, String, headers? : Map[String, String]) -> TestResponse
@@ -25,11 +23,12 @@ pub async fn TestClient::post(Self, String, body? : Bytes, headers? : Map[String
 pub async fn TestClient::put(Self, String, body? : Bytes, headers? : Map[String, String]) -> TestResponse
 pub async fn TestClient::request(Self, String, String, headers~ : Map[String, String], body~ : Bytes) -> TestResponse
 
+#derive(@debug.Debug)
 pub struct TestResponse {
   status : @core.StatusCode
   headers : Map[String, String]
   body_bytes : Bytes
-} derive(@debug.Debug)
+}
 pub fn[T : @json.FromJson] TestResponse::body_json(Self) -> T raise
 pub fn TestResponse::body_text(Self) -> String
 pub fn TestResponse::to_repr(Self) -> @debug.Repr

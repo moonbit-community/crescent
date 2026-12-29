@@ -179,6 +179,7 @@ async fn run_bench(
     ],
     stdout=Collect,
     stderr=DuplicateStdout,
+    accepted_exit_code=code => code == 0,
   ) catch {
     err => {
       write_stderr("failed to run \{hey}: \{err}\n")
@@ -285,6 +286,7 @@ fn main {
       cwd=root_dir,
       stdout=Collect,
       stderr=DuplicateStdout,
+      accepted_exit_code=code => code == 0,
     ) catch {
       err => {
         write_stderr("failed to build benchmarks/app_bench: \{err}\n")

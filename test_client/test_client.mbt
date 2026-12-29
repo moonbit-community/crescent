@@ -1,12 +1,13 @@
 ///|
 /// A test HTTP client that dispatches requests directly without network I/O.
-pub struct TestClient {
+struct TestClient {
   /// The application instance to dispatch requests against.
-  priv app : @crescent.App
+  app : @crescent.App
 }
 
 ///|
 /// The response from a `TestClient` request, containing status, headers, and body.
+#derive(Debug(ignore=Bytes))
 pub struct TestResponse {
   /// The HTTP status code returned by the handler.
   status : @crescent.StatusCode
@@ -14,7 +15,7 @@ pub struct TestResponse {
   headers : Map[String, String]
   /// The raw response body bytes.
   body_bytes : Bytes
-} derive(Debug(ignore=Bytes))
+}
 
 ///|
 pub extend TestResponse with Debug::{to_repr}

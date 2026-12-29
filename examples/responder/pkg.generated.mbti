@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "bobzhang/crescent-examples/responder"
 
 import {
@@ -10,7 +10,8 @@ import {
 // Errors
 
 // Types and methods
-type Person derive(ToJson, @json.FromJson)
+#derive(@json.FromJson, @json.ToJson)
+type Person
 
 // Type aliases
 

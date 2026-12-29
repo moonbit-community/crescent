@@ -1,6 +1,5 @@
 import {
   "bobzhang/crescent_wasm_demo" @demo,
-  "moonbitlang/async",
 }
 
 pkgtype(kind: "executable")
