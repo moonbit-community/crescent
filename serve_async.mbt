@@ -76,8 +76,21 @@ test "request_method_to_string converts all HTTP methods" {
 /// per-key insertion.
 
 ///|
-fn copy_async_headers(headers : Map[String, String]) -> Map[String, String] {
-  Map::from_iter(headers.iter())
+fn copy_async_headers(
+  headers : Map[@http.CaseInsensitiveString, String],
+) -> Map[String, String] {
+  let copied : Map[String, String] = Map([])
+  headers.each((k, v) => copied.set(k.0.to_lower(), v))
+  copied
+}
+
+///|
+fn to_async_headers(
+  headers : Map[String, String],
+) -> Map[@http.CaseInsensitiveString, String] {
+  let converted : Map[@http.CaseInsensitiveString, String] = Map([])
+  headers.each((k, v) => converted.set(CaseInsensitiveString(k), v))
+  converted
 }
 
 ///|
@@ -91,12 +104,12 @@ fn next_ws_serve_runtime_id(app : App) -> String {
 
 ///|
 fn header_contains_token_case_insensitive(
-  headers : Map[String, String],
+  headers : Map[@http.CaseInsensitiveString, String],
   header_name : String,
   token_name : String,
 ) -> Bool {
   let normalized_token_name = token_name.to_lower()
-  match @httputil.get_header_case_insensitive(headers, header_name) {
+  match headers.get(CaseInsensitiveString(header_name)) {
     Some(value) => {
       for token in value.split(",") {
         if token.trim().to_lower() == normalized_token_name {
@@ -111,7 +124,7 @@ fn header_contains_token_case_insensitive(
 
 ///|
 test "header_contains_token_case_insensitive finds token in comma-separated list" {
-  let headers : Map[String, String] = { "Connection": "keep-alive, Upgrade" }
+  let headers = to_async_headers({ "Connection": "keep-alive, Upgrade" })
   debug_inspect(
     header_contains_token_case_insensitive(headers, "Connection", "upgrade"),
     content="true",
@@ -120,7 +133,7 @@ test "header_contains_token_case_insensitive finds token in comma-separated list
 
 ///|
 test "header_contains_token_case_insensitive returns false when token not found" {
-  let headers : Map[String, String] = { "Connection": "keep-alive" }
+  let headers = to_async_headers({ "Connection": "keep-alive" })
   debug_inspect(
     header_contains_token_case_insensitive(headers, "Connection", "upgrade"),
     content="false",
@@ -129,7 +142,7 @@ test "header_contains_token_case_insensitive returns false when token not found"
 
 ///|
 test "header_contains_token_case_insensitive is case insensitive on header name" {
-  let headers : Map[String, String] = { "CONNECTION": "Upgrade" }
+  let headers = to_async_headers({ "CONNECTION": "Upgrade" })
   debug_inspect(
     header_contains_token_case_insensitive(headers, "connection", "upgrade"),
     content="true",
@@ -138,7 +151,7 @@ test "header_contains_token_case_insensitive is case insensitive on header name"
 
 ///|
 test "header_contains_token_case_insensitive returns false for missing header" {
-  let headers : Map[String, String] = Map([])
+  let headers : Map[@http.CaseInsensitiveString, String] = Map([])
   debug_inspect(
     header_contains_token_case_insensitive(headers, "Connection", "upgrade"),
     content="false",
@@ -153,7 +166,7 @@ fn @http.Request::is_websocket_upgrade_request(request : Self) -> Bool {
     "upgrade",
   )
   let has_websocket_upgrade = match
-    @httputil.get_header_case_insensitive(request.headers, "upgrade") {
+    request.headers.get(CaseInsensitiveString("upgrade")) {
     Some(value) => value.trim().to_lower() == "websocket"
     None => false
   }
@@ -165,7 +178,10 @@ test "is_websocket_upgrade_request returns true with both headers" {
   let request : @http.Request = {
     meth: Get,
     path: "/",
-    headers: { "Connection": "upgrade", "Upgrade": "websocket" },
+    headers: to_async_headers({
+      "Connection": "upgrade",
+      "Upgrade": "websocket",
+    }),
   }
   debug_inspect(request.is_websocket_upgrade_request(), content="true")
 }
@@ -175,7 +191,7 @@ test "is_websocket_upgrade_request returns false without Connection header" {
   let request : @http.Request = {
     meth: Get,
     path: "/",
-    headers: { "Upgrade": "websocket" },
+    headers: to_async_headers({ "Upgrade": "websocket" }),
   }
   debug_inspect(request.is_websocket_upgrade_request(), content="false")
 }
@@ -185,7 +201,7 @@ test "is_websocket_upgrade_request returns false without Upgrade header" {
   let request : @http.Request = {
     meth: Get,
     path: "/",
-    headers: { "Connection": "upgrade" },
+    headers: to_async_headers({ "Connection": "upgrade" }),
   }
   debug_inspect(request.is_websocket_upgrade_request(), content="false")
 }
@@ -199,13 +215,13 @@ test "is_websocket_upgrade_request returns false with empty headers" {
 ///|
 fn looks_like_websocket_handshake_request(request : @http.Request) -> Bool {
   let websocket_upgrade_header = match
-    @httputil.get_header_case_insensitive(request.headers, "upgrade") {
+    request.headers.get(CaseInsensitiveString("upgrade")) {
     Some(value) => value.trim().to_lower() == "websocket"
     None => false
   }
   for pair in request.headers {
     let (key, _) = pair
-    if key.to_lower().has_prefix("sec-websocket-") {
+    if key.0.to_lower().has_prefix("sec-websocket-") {
       return true
     }
   }

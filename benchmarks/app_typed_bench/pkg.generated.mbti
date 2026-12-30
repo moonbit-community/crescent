@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "bobzhang/crescent-benchmarks/app_typed_bench"
 
 import {
@@ -10,7 +10,8 @@ import {
 // Errors
 
 // Types and methods
-type BenchUser derive(ToJson, @json.FromJson)
+#derive(@json.FromJson, @json.ToJson)
+type BenchUser
 
 // Type aliases
 

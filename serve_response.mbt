@@ -174,7 +174,7 @@ async fn send_raw_response_async(
   }
   raw_response.write_string_utf8("\r\n")
   if include_body && !response.raw_body.is_empty() {
-    raw_response.write_bytes(response.raw_body)
+    raw_response.write_bytesview(response.raw_body)
   }
   conn.enter_passthrough_mode()
   conn.write(raw_response.contents())
@@ -205,6 +205,19 @@ fn finalize_response_body(
 }
 
 ///|
+fn response_forbids_body(
+  meth : @http.RequestMethod,
+  status_code : Int32,
+) -> Bool {
+  match (meth, status_code) {
+    (Head, _) => true
+    (Connect, 200..<300) => true
+    (_, 100..<200 | 204 | 304) => true
+    _ => false
+  }
+}
+
+///|
 async fn send_response_async(
   request : @http.Request,
   conn : @http.ServerConnection,
@@ -224,13 +237,15 @@ async fn send_response_async(
     send_raw_response_async(conn, response, headers, true)
     return
   }
+  let status_code = response.status_code.to_int()
   conn.send_response(
-    response.status_code.to_int(),
+    status_code,
     response.status_code.to_string(),
-    extra_headers=headers,
+    extra_headers=to_async_headers(headers),
     cookies=response.cookies.values().map(to_async_http_cookie).to_array(),
   )
-  if !response.raw_body.is_empty() {
+  if !response.raw_body.is_empty() &&
+    !response_forbids_body(request.meth, status_code) {
     conn.write(response.raw_body)
   }
   conn.end_response()
@@ -254,13 +269,15 @@ async fn send_response_and_close_async(
     send_raw_response_async(conn, response, headers, false)
     return
   }
+  let status_code = response.status_code.to_int()
   conn.send_response(
-    response.status_code.to_int(),
+    status_code,
     response.status_code.to_string(),
-    extra_headers=headers,
+    extra_headers=to_async_headers(headers),
     cookies=response.cookies.values().map(to_async_http_cookie).to_array(),
   )
-  if !response.raw_body.is_empty() {
+  if !response.raw_body.is_empty() &&
+    !response_forbids_body(request.meth, status_code) {
     conn.write(response.raw_body)
   }
   conn.end_response()

@@ -1,0 +1,422 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/http",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/async/signal",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/env",
+  "moonbitlang/core/string",
+}
+----
+
+///|
+struct Config {
+  requests : Int32
+  concurrency : Int32
+  hey_path : String?
+}
+
+///|
+async fn write_stderr(msg : StringView) -> Unit {
+  @stdio.stderr.text.write(msg) catch {
+    _ => ()
+  }
+}
+
+///|
+fn usage() -> String {
+  "usage: moon run --target native benchmarks/run.mbtx -- [-n REQUESTS] [-c CONCURRENCY] [--hey PATH]"
+}
+
+///|
+async fn parse_config() -> Config {
+  let args = @env.args()
+  let mut requests = 10000
+  let mut concurrency = 100
+  let mut hey_path : String? = None
+  let mut i = 1
+  while i < args.length() {
+    match args[i] {
+      "-h" | "--help" => {
+        println(usage())
+        @env.exit(0)
+      }
+      "-n" | "--requests" => {
+        i += 1
+        if i >= args.length() {
+          write_stderr("missing value for -n/--requests\n\{usage()}\n")
+          @env.exit(2)
+        }
+        requests = @string.parse_int(args[i]) catch {
+          _ => {
+            write_stderr("invalid request count: \{args[i]}\n")
+            @env.exit(2)
+          }
+        }
+        if requests <= 0 {
+          write_stderr("request count must be positive: \{args[i]}\n")
+          @env.exit(2)
+        }
+      }
+      "-c" | "--concurrency" => {
+        i += 1
+        if i >= args.length() {
+          write_stderr("missing value for -c/--concurrency\n\{usage()}\n")
+          @env.exit(2)
+        }
+        concurrency = @string.parse_int(args[i]) catch {
+          _ => {
+            write_stderr("invalid concurrency: \{args[i]}\n")
+            @env.exit(2)
+          }
+        }
+        if concurrency <= 0 {
+          write_stderr("concurrency must be positive: \{args[i]}\n")
+          @env.exit(2)
+        }
+      }
+      "--hey" => {
+        i += 1
+        if i >= args.length() {
+          write_stderr("missing value for --hey\n\{usage()}\n")
+          @env.exit(2)
+        }
+        hey_path = Some(args[i])
+      }
+      arg => {
+        write_stderr("unknown argument: \{arg}\n\{usage()}\n")
+        @env.exit(2)
+      }
+    }
+    i += 1
+  }
+  { requests, concurrency, hey_path, }
+}
+
+///|
+async fn resolve_dirs() -> (String, String) {
+  if @fs.exists("benchmarks/node_server.js") {
+    let root_dir = @fs.realpath(".")
+    (root_dir, "\{root_dir}/benchmarks")
+  } else if @fs.exists("node_server.js") && @fs.exists("../moon.work") {
+    let script_dir = @fs.realpath(".")
+    let root_dir = @fs.realpath("..")
+    (root_dir, script_dir)
+  } else {
+    write_stderr(
+      "run benchmarks/run.mbtx from the repository root or benchmarks/ directory\n",
+    )
+    @env.exit(1)
+  }
+}
+
+///|
+async fn resolve_hey(explicit : String?) -> String {
+  match explicit {
+    Some(path) => path
+    None =>
+      match @env.get_env_var("HOME") {
+        Some(home) => {
+          let candidate = "\{home}/go/bin/hey"
+          if @fs.exists(candidate) {
+            candidate
+          } else {
+            "hey"
+          }
+        }
+        None => "hey"
+      }
+  }
+}
+
+///|
+async fn verify_server(label : String, url : String) -> Unit {
+  let ok = @async.with_timeout(3000, () => {
+    let (res, _) = @http.get(url)
+    res.code >= 200 && res.code < 300
+  }) catch {
+    _ => false
+  }
+  if ok {
+    println("  \{label}: OK")
+  } else {
+    println("  \{label}: FAILED")
+  }
+}
+
+///|
+fn matches_hey_summary(line : StringView) -> Bool {
+  line.contains("Requests/sec") ||
+  line.contains("Total:") ||
+  line.contains("Fastest:") ||
+  line.contains("Average:") ||
+  line.contains("Slowest:") ||
+  line.contains("requests done") ||
+  line.contains("Status code")
+}
+
+///|
+async fn run_bench(
+  hey : String,
+  requests : Int32,
+  concurrency : Int32,
+  label : String,
+  url : String,
+) -> Unit {
+  println("--- \{label} ---")
+  let res = @process.run(
+    hey,
+    [
+      "-n",
+      requests.to_string(),
+      "-c",
+      concurrency.to_string(),
+      "-q",
+      "100000",
+      url,
+    ],
+    stdout=Collect,
+    stderr=DuplicateStdout,
+    accepted_exit_code=code => code == 0,
+  ) catch {
+    err => {
+      write_stderr("failed to run \{hey}: \{err}\n")
+      println("")
+      return
+    }
+  }
+  let output = res.stdout_text() catch { _ => "" }
+  for line in output.split("\n") {
+    if matches_hey_summary(line) {
+      println(line)
+    }
+  }
+  println("")
+}
+
+///|
+async fn run_suite(
+  hey : String,
+  requests : Int32,
+  concurrency : Int32,
+  title : String,
+  path : String,
+) -> Unit {
+  println("==========================================")
+  println("  \{title}")
+  println("==========================================")
+  println("")
+  run_bench(
+    hey,
+    requests,
+    concurrency,
+    "App (MoonBit)",
+    "http://127.0.0.1:3001\{path}",
+  )
+  run_bench(
+    hey,
+    requests,
+    concurrency,
+    "Node.js (http)",
+    "http://127.0.0.1:3002\{path}",
+  )
+  run_bench(
+    hey,
+    requests,
+    concurrency,
+    "Express.js",
+    "http://127.0.0.1:3003\{path}",
+  )
+}
+
+///|
+fn last_non_empty_line(text : String) -> String? {
+  let mut last : String? = None
+  for line in text.split("\n") {
+    let trimmed = line.trim()
+    if !trimmed.is_empty() {
+      last = Some(trimmed.to_owned())
+    }
+  }
+  last
+}
+
+///|
+fn main {
+  @signal.set_global_cancellation_signals([SIGINT, SIGTERM, SIGHUP])
+  let config = parse_config()
+  let (root_dir, script_dir) = resolve_dirs()
+  let hey = resolve_hey(config.hey_path)
+
+  // Bypass any HTTP proxy for local benchmarking.
+  for
+    name in [
+      "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "no_proxy", "NO_PROXY",
+    ] {
+    @env.unset_env_var(name)
+  }
+
+  println("==========================================")
+  println("  App vs Node.js Benchmark")
+  println("  \{config.requests} requests, \{config.concurrency} concurrent")
+  println("==========================================")
+  println("")
+
+  @async.with_task_group(group => {
+    let servers : Array[@process.Process] = []
+    group.add_defer(() => {
+      println("Cleaning up...")
+      @async.protect_from_cancel(() => {
+        for proc in servers {
+          proc.cancel()
+          ignore(proc.wait()) catch {
+            _ => ()
+          }
+        }
+      })
+    })
+
+    // Build and start App server.
+    println("[1/3] Building and starting App server...")
+    let build = @process.run(
+      "moon",
+      ["build", "benchmarks/app_bench", "--target", "native", "--release"],
+      cwd=root_dir,
+      stdout=Collect,
+      stderr=DuplicateStdout,
+      accepted_exit_code=code => code == 0,
+    ) catch {
+      err => {
+        write_stderr("failed to build benchmarks/app_bench: \{err}\n")
+        return
+      }
+    }
+    let build_text = build.stdout_text() catch { _ => "" }
+    if last_non_empty_line(build_text) is Some(line) {
+      println(line)
+    }
+
+    let app_bin_candidates = [
+      "\{root_dir}/_build/native/release/build/bobzhang/crescent-benchmarks/app_bench/app_bench.exe",
+      "\{root_dir}/_build/native/release/build/benchmarks/app_bench/app_bench.exe",
+      "\{script_dir}/_build/native/release/build/app_bench/app_bench.exe",
+    ]
+    let mut app_bin : String? = None
+    for candidate in app_bin_candidates {
+      if @fs.exists(candidate) {
+        app_bin = Some(candidate)
+        break
+      }
+    }
+    if app_bin is Some(bin) {
+      let proc : @process.Process? = Some(
+        @process.spawn(
+          group,
+          bin,
+          [],
+          cwd=root_dir,
+          stdout=Inherit,
+          stderr=Inherit,
+          no_wait=true,
+          cancel_handler=@process.graceful_cancel(timeout=2000),
+        ),
+      ) catch {
+        err => {
+          write_stderr("failed to start App server: \{err}\n")
+          None
+        }
+      }
+      if proc is Some(p) {
+        servers.push(p)
+      }
+    } else {
+      write_stderr("App server binary not found after build\n")
+    }
+
+    // Start Node.js server.
+    println("[2/3] Starting Node.js HTTP server...")
+    let node_proc : @process.Process? = Some(
+      @process.spawn(
+        group,
+        "node",
+        ["\{script_dir}/node_server.js"],
+        cwd=root_dir,
+        stdout=Inherit,
+        stderr=Inherit,
+        no_wait=true,
+        cancel_handler=@process.graceful_cancel(timeout=2000),
+      ),
+    ) catch {
+      err => {
+        write_stderr("failed to start Node.js server: \{err}\n")
+        None
+      }
+    }
+    if node_proc is Some(p) {
+      servers.push(p)
+    }
+
+    // Start Express server.
+    println("[3/3] Starting Express server...")
+    let node_path = "\{script_dir}/node_modules:\{root_dir}/node_modules"
+    let express_proc : @process.Process? = Some(
+      @process.spawn(
+        group,
+        "node",
+        ["\{script_dir}/express_server.js"],
+        cwd=root_dir,
+        extra_env={ "NODE_PATH": node_path },
+        stdout=Inherit,
+        stderr=Inherit,
+        no_wait=true,
+        cancel_handler=@process.graceful_cancel(timeout=2000),
+      ),
+    ) catch {
+      err => {
+        write_stderr("failed to start Express server: \{err}\n")
+        None
+      }
+    }
+    if express_proc is Some(p) {
+      servers.push(p)
+    }
+
+    // Wait for servers to be ready.
+    @async.sleep(3000)
+
+    // Verify servers are running.
+    println("Verifying servers...")
+    verify_server("App", "http://127.0.0.1:3001/text")
+    verify_server("Node.js", "http://127.0.0.1:3002/text")
+    verify_server("Express", "http://127.0.0.1:3003/text")
+    println("")
+
+    run_suite(
+      hey,
+      config.requests,
+      config.concurrency,
+      "Benchmark 1: Plain Text (GET /text)",
+      "/text",
+    )
+    run_suite(
+      hey,
+      config.requests,
+      config.concurrency,
+      "Benchmark 2: JSON Response (GET /json)",
+      "/json",
+    )
+    run_suite(
+      hey,
+      config.requests,
+      config.concurrency,
+      "Benchmark 3: Dynamic Route (GET /user/42)",
+      "/user/42",
+    )
+
+    println("==========================================")
+    println("  Benchmark Complete")
+    println("==========================================")
+  })
+}

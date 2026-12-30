@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "bobzhang/crescent-examples/body-reader"
 
 import {
@@ -12,7 +12,8 @@ import {
 // Types and methods
 type Csv
 
-type UserInput derive(ToJson, @json.FromJson)
+#derive(@json.FromJson, @json.ToJson)
+type UserInput
 
 // Type aliases
 

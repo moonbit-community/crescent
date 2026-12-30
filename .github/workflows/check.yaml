@@ -64,5 +64,5 @@ jobs:
 
       - name: hurl end-to-end tests
         run: |
-          e2e/run.sh native
-          e2e/run.sh wasm
+          moon run --target native e2e/run.mbtx -- native
+          moon run --target native e2e/run.mbtx -- wasm

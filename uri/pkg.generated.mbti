@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "bobzhang/crescent/uri"
 
 import {
@@ -20,30 +20,33 @@ pub suberror ParseError {
 }
 
 // Types and methods
+#derive(Eq, @debug.Debug)
 pub struct Authority {
   mut userinfo : StringView?
   mut host : Host
   mut port : Int32?
-} derive(Eq, @debug.Debug)
+}
 pub fn Authority::equal(Self, Self) -> Bool
 pub fn Authority::not_equal(Self, Self) -> Bool
 pub fn Authority::to_repr(Self) -> @debug.Repr
 
+#derive(Eq, @debug.Debug)
 pub enum Host {
   IPv6Address(StringView)
   RegName(StringView)
-} derive(Eq, @debug.Debug)
+}
 pub fn Host::equal(Self, Self) -> Bool
 pub fn Host::not_equal(Self, Self) -> Bool
 pub fn Host::to_repr(Self) -> @debug.Repr
 
+#derive(Eq, @debug.Debug)
 pub struct Uri {
   mut scheme : StringView?
   mut authority : Authority?
   path : Array[StringView]
   mut query : StringView?
   mut fragment : StringView?
-} derive(Eq, @debug.Debug)
+}
 pub fn Uri::Uri(StringView) -> Self raise ParseError
 pub fn Uri::equal(Self, Self) -> Bool
 pub fn Uri::not_equal(Self, Self) -> Bool

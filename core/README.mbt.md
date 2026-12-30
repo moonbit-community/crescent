@@ -140,10 +140,11 @@ test "read body as JSON" {
 ```mbt check
 ///|
 #warnings("-unnecessary_annotation")
+#derive(FromJson, Eq, Debug)
 struct CoreDocUser {
   name : String
   age : Int32
-} derive(FromJson, Eq, Debug)
+}
 
 ///|
 test "json shorthand parses typed value" {

@@ -160,7 +160,11 @@ async fn issue_request(
 ) -> (@http.Response, Bytes) {
   let client = @http.Client("http://127.0.0.1:\{port}")
   defer client.close()
-  client.request(meth, path, extra_headers=headers.unwrap_or({}))
+  let extra_headers : Map[@http.CaseInsensitiveString, String] = Map([])
+  if headers is Some(headers) {
+    headers.each((k, v) => extra_headers.set(CaseInsensitiveString(k), v))
+  }
+  client.request(meth, path, extra_headers~)
   let response = client.end_request()
   let response_body = client.read_all().binary()
   (response, response_body)
@@ -201,17 +205,23 @@ async test "handle_cors serves preflight requests through async server" {
     })
     assert_eq(response.code, 200)
     assert_eq(body, b"")
-    guard response.headers
-      is {
-        "access-control-allow-origin": "https://frontend.example",
-        "access-control-allow-methods": "GET, PATCH",
-        "access-control-allow-headers": "Content-Type, Authorization",
-        "access-control-allow-credentials": "true",
-        "access-control-max-age": "7200",
-        ..
-      } else {
-      fail("missing expected preflight CORS headers")
-    }
+    assert_eq(
+      response.headers.get("access-control-allow-origin"),
+      Some("https://frontend.example"),
+    )
+    assert_eq(
+      response.headers.get("access-control-allow-methods"),
+      Some("GET, PATCH"),
+    )
+    assert_eq(
+      response.headers.get("access-control-allow-headers"),
+      Some("Content-Type, Authorization"),
+    )
+    assert_eq(
+      response.headers.get("access-control-allow-credentials"),
+      Some("true"),
+    )
+    assert_eq(response.headers.get("access-control-max-age"), Some("7200"))
     debug_inspect(handler_called.val, content="false")
   })
 }
@@ -235,17 +245,26 @@ async test "handle_cors decorates normal requests through async server" {
     })
     assert_eq(response.code, 200)
     assert_eq(@utf8.decode(body) catch { _ => "" }, "ok")
-    guard response.headers
-      is {
-        "access-control-allow-origin": "https://frontend.example",
-        "access-control-allow-methods": "GET, POST",
-        "access-control-allow-headers": "Content-Type",
-        "access-control-expose-headers": "X-Trace-Id",
-        "access-control-allow-credentials": "true",
-        ..
-      } else {
-      fail("missing expected CORS response headers")
-    }
+    assert_eq(
+      response.headers.get("access-control-allow-origin"),
+      Some("https://frontend.example"),
+    )
+    assert_eq(
+      response.headers.get("access-control-allow-methods"),
+      Some("GET, POST"),
+    )
+    assert_eq(
+      response.headers.get("access-control-allow-headers"),
+      Some("Content-Type"),
+    )
+    assert_eq(
+      response.headers.get("access-control-expose-headers"),
+      Some("X-Trace-Id"),
+    )
+    assert_eq(
+      response.headers.get("access-control-allow-credentials"),
+      Some("true"),
+    )
   })
 }
 
@@ -272,17 +291,26 @@ async test "handle_cors does not short-circuit non-preflight options" {
     })
     assert_eq(response.code, 200)
     assert_eq(@utf8.decode(body) catch { _ => "" }, "regular-options")
-    guard response.headers
-      is {
-        "access-control-allow-origin": "https://frontend.example",
-        "access-control-allow-methods": "GET, OPTIONS",
-        "access-control-allow-headers": "Content-Type",
-        "access-control-expose-headers": "X-Trace-Id",
-        "access-control-allow-credentials": "true",
-        ..
-      } else {
-      fail("missing expected CORS headers on non-preflight OPTIONS")
-    }
+    assert_eq(
+      response.headers.get("access-control-allow-origin"),
+      Some("https://frontend.example"),
+    )
+    assert_eq(
+      response.headers.get("access-control-allow-methods"),
+      Some("GET, OPTIONS"),
+    )
+    assert_eq(
+      response.headers.get("access-control-allow-headers"),
+      Some("Content-Type"),
+    )
+    assert_eq(
+      response.headers.get("access-control-expose-headers"),
+      Some("X-Trace-Id"),
+    )
+    assert_eq(
+      response.headers.get("access-control-allow-credentials"),
+      Some("true"),
+    )
     // non-preflight OPTIONS must NOT carry a preflight-only Max-Age
     assert_eq(response.headers.get("access-control-max-age"), None)
     debug_inspect(handler_called.val, content="true")

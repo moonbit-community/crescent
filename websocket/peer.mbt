@@ -1,13 +1,13 @@
 ///|
 /// Represents a connected WebSocket client with its connection ID, subscribed
 /// channels, and route parameters captured from the upgrade URL.
-pub struct WebSocketPeer {
+struct WebSocketPeer {
   /// Unique identifier for this connection within the WebSocket hub.
-  priv connection_id : String
+  connection_id : String
   /// Pub/sub channels this peer is currently subscribed to.
-  priv subscribed_channels : Array[String]
+  subscribed_channels : Array[String]
   /// Route parameters captured from the WebSocket upgrade URL (e.g., `/ws/:room`).
-  priv params : Map[String, String]
+  params : Map[String, String]
 }
 
 ///|
@@ -115,10 +115,11 @@ pub(all) struct WebSocketHandler((WebSocketEvent) -> Unit)
 
 ///|
 /// Policy for handling a full outbound WebSocket message queue.
+#derive(Debug, Eq)
 pub(all) enum NativeWebSocketOverflowPolicy {
   DropOldest
   DropLatest
-} derive(Debug, Eq)
+}
 
 ///|
 pub extend NativeWebSocketOverflowPolicy with Debug::{to_repr}

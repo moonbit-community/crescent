@@ -1,7 +1,6 @@
 ///|
 fn request_content_length(request : @http.Request) -> Int32? {
-  match
-    @httputil.get_header_case_insensitive(request.headers, "content-length") {
+  match request.headers.get(CaseInsensitiveString("content-length")) {
     Some(value) => Some(@string.parse_int(value) catch { _ => return None })
     None => None
   }
@@ -118,7 +117,7 @@ async fn read_request_body_async(
           return RequestRejected
         }
         total += chunk.length()
-        buffer.write_bytes(chunk)
+        buffer.write_bytesview(chunk)
       }
     }
   }

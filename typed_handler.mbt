@@ -1,8 +1,9 @@
 ///|
 /// Error type for handlers that want automatic HTTP error responses.
+#derive(Debug)
 pub(all) suberror HttpError {
   HttpError(StatusCode, String)
-} derive(Debug)
+}
 
 ///|
 pub extend HttpError with Debug::{to_repr}
@@ -15,18 +16,10 @@ fn wrap_error_handler(handler : async (Event) -> &Responder) -> HttpHandler {
       // JSON parse errors from derive(FromJson) or @json.parse
       @json.JsonDecodeError(_) as err =>
         HttpResponse::error(BadRequest, err.to_string())
-      @json.InvalidEof as err =>
-        HttpResponse::error(BadRequest, err.to_string())
-      @json.InvalidChar(_) as err =>
-        HttpResponse::error(BadRequest, err.to_string())
-      @json.InvalidNumber(_) as err =>
-        HttpResponse::error(BadRequest, err.to_string())
-      @json.InvalidIdentEscape(_) as err =>
-        HttpResponse::error(BadRequest, err.to_string())
-      @json.DepthLimitExceeded as err =>
+      @json.ParseError::_ as err =>
         HttpResponse::error(BadRequest, err.to_string())
       // UTF-8 decode failures — the client sent a body that isn't valid UTF-8
-      @utf8.Malformed(_) => HttpResponse::error(BadRequest, "invalid UTF-8")
+      @utf8.Malformed::_ => HttpResponse::error(BadRequest, "invalid UTF-8")
       // Unknown errors: 500 — log the real error, return a generic message
       err => {
         println("[crescent] unhandled error: \{err}")

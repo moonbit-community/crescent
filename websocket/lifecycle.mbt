@@ -121,28 +121,30 @@ async fn read_native_ws_message_contents(
           return None
         }
         total += chunk.length()
-        buffer.write_bytes(chunk)
+        buffer.write_bytesview(chunk)
       }
     }
   }
 }
 
 ///|
-async fn send_native_ws_shutdown_close(ws : @async_websocket.Conn) -> Unit {
-  @async.protect_from_cancel(resume_on_cancel=true, () => {
-    ws.send_close(code=GoingAway, reason=NATIVE_WS_SERVER_SHUTDOWN_REASON)
-  }) catch {
-    _ => ()
-  }
+async fn send_native_ws_shutdown_close(
+  ws : @async_websocket.Conn,
+) -> Unit nocancel {
+  @async.protect_from_cancel(() => {
+    ws.send_close(code=GoingAway, reason=NATIVE_WS_SERVER_SHUTDOWN_REASON) catch {
+      _ => ()
+    }
+  })
 }
 
 ///|
 fn normalize_native_websocket_request_headers(
-  headers : Map[String, String],
-) -> Map[String, String] {
-  let normalized : Map[String, String] = Map([])
+  headers : Map[@http.CaseInsensitiveString, String],
+) -> Map[@http.CaseInsensitiveString, String] {
+  let normalized : Map[@http.CaseInsensitiveString, String] = Map([])
   headers.each((key, value) => {
-    let normalized_value = match key.to_lower() {
+    let normalized_value = match key.0.to_lower() {
       "connection" =>
         value.split(",").map(token => token.trim()).to_array().join(", ")
       "upgrade" | "sec-websocket-version" | "sec-websocket-key" =>
@@ -282,6 +284,14 @@ pub async fn handle_route_async(
   // writer (which outgoing.close() nudges to completion). If either task
   // raises, the group cancels the sibling and re-raises to our `catch`.
   @async.with_task_group(group => {
+    // Cancellation path (server shutdown): send a 1001 GoingAway close
+    // frame so clients see an orderly shutdown instead of a TCP reset.
+    // The close helper itself is cancel-protected.
+    group.add_defer(() => {
+      if @async.is_being_cancelled() {
+        send_native_ws_shutdown_close(ws)
+      }
+    })
     group.spawn_bg(() => write_native_ws_outgoing(ws, outgoing))
     // Open fires exactly once, before the first Message.
     handler(Open(snapshot_native_ws_peer(connection_id, params)))
@@ -306,15 +316,5 @@ pub async fn handle_route_async(
     // Tell the writer task there will be no more messages. It drains
     // anything already enqueued, then exits, letting the group close.
     outgoing.close()
-  }) catch {
-    // Cancellation path (server shutdown): send a 1001 GoingAway close
-    // frame so clients see an orderly shutdown instead of a TCP reset.
-    // The close helper itself is cancel-protected. Every other error
-    // propagates untouched.
-    err if @async.is_cancellation_error(err) => {
-      send_native_ws_shutdown_close(ws)
-      raise err
-    }
-    err => raise err
-  }
+  })
 }

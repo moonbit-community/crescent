@@ -1,7 +1,5 @@
 import {
-  "moonbitlang/async",
   "bobzhang/crescent",
-  "moonbitlang/core/json",
 }
 
 supported_targets = "-all+native+wasm"

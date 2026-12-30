@@ -254,7 +254,11 @@ async fn issue_request(
 ) -> (@http.Response, Bytes) {
   let client = @http.Client("http://127.0.0.1:\{port}")
   defer client.close()
-  client.request(meth, path, extra_headers=headers.unwrap_or({}))
+  let extra_headers : Map[@http.CaseInsensitiveString, String] = Map([])
+  if headers is Some(headers) {
+    headers.each((k, v) => extra_headers.set(CaseInsensitiveString(k), v))
+  }
+  client.request(meth, path, extra_headers~)
   match body {
     Some(body) => client.write(body)
     None => ()
@@ -340,7 +344,7 @@ async fn read_chunked_http_body(client : @socket.Tcp) -> String {
     }
     let chunk_len = @string.parse_int(
       chunk_len_text.trim(chars="\r\n"),
-      base=16,
+      radix=16,
     ) catch {
       _ => fail("invalid chunked response size: \{chunk_len_text}")
     }
@@ -352,7 +356,7 @@ async fn read_chunked_http_body(client : @socket.Tcp) -> String {
         _ => fail("chunked response body is not valid UTF-8")
       }
     }
-    buffer.write_bytes(client.read_exactly(chunk_len))
+    buffer.write_bytesview(client.read_exactly(chunk_len))
     guard client.read_exactly(2) == b"\r\n" else {
       fail("invalid chunked response chunk terminator")
     }
@@ -2522,12 +2526,8 @@ async test "serve preserves content-encoding for encoded static assets" {
       headers={ "Accept-Encoding": "gzip" },
     )
     assert_eq(head_response.code, 200)
-    guard head_response.headers
-      is { "content-encoding": "gzip", "content-length": "7", .. } else {
-      fail(
-        "expected HEAD response to preserve content-encoding and content-length",
-      )
-    }
+    assert_eq(head_response.headers.get("content-encoding"), Some("gzip"))
+    assert_eq(head_response.headers.get("content-length"), Some("7"))
     assert_eq(head_body, b"")
   }) catch {
     SocketBindUnavailable => return
@@ -2763,7 +2763,9 @@ async test "serve binds by port and dispatches trace and connect routes" {
   let app = @crescent.App()
   app.trace("/trace", _ => @crescent.HttpResponse(status_code=OK).body("trace"))
   app.connect("/connect", _ => {
-    @crescent.HttpResponse(status_code=OK).body("connect")
+    @crescent.HttpResponse(status_code=OK)
+    .header("X-Route", "connect")
+    .body("connect")
   })
   with_port_bound_test_server(app, port => {
     let (trace_response, trace_body) = issue_request(port, Trace, "/trace")
@@ -2776,7 +2778,8 @@ async test "serve binds by port and dispatches trace and connect routes" {
       "/connect",
     )
     assert_eq(connect_response.code, 200)
-    inspect(@utf8.decode(connect_body) catch { _ => "" }, content="connect")
+    assert_eq(connect_response.headers.get("x-route"), Some("connect"))
+    assert_eq(connect_body, b"")
   }) catch {
     SocketBindUnavailable => return
     err => raise err
@@ -4483,7 +4486,7 @@ async test "serve_on_until shutdown signal wakes one reused websocket server" {
                 }
               }) {
               Some(
-                Err(@websocket.ConnectionClosed(GoingAway, Some(second_reason)))
+                Err(@websocket.ConnectionClosed(GoingAway, Some(second_reason))),
               ) => inspect(second_reason, content="websocket server shutdown")
               Some(Err(@websocket.ConnectionClosed(code, reason))) =>
                 fail(
@@ -4679,7 +4682,7 @@ async test "serve_on_until queue close stops surviving reused websocket server a
                 }
               }) {
               Some(
-                Err(@websocket.ConnectionClosed(GoingAway, Some(close_reason)))
+                Err(@websocket.ConnectionClosed(GoingAway, Some(close_reason))),
               ) => inspect(close_reason, content="websocket server shutdown")
               Some(Err(@websocket.ConnectionClosed(code, reason))) =>
                 fail(

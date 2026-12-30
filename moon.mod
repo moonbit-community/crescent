@@ -4,7 +4,7 @@ version = "0.11.2"
 
 import {
   "moonbitlang/x@0.4.50",
-  "moonbitlang/async@0.20.3",
+  "moonbitlang/async@0.22.11",
 }
 
 readme = "README.md"

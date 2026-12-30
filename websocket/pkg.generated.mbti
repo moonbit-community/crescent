@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "bobzhang/crescent/websocket"
 
 import {
@@ -32,10 +32,11 @@ pub fn runtime_is_registered(String) -> Bool
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
 pub(all) enum NativeWebSocketOverflowPolicy {
   DropOldest
   DropLatest
-} derive(Eq, @debug.Debug)
+}
 pub fn NativeWebSocketOverflowPolicy::equal(Self, Self) -> Bool
 pub fn NativeWebSocketOverflowPolicy::not_equal(Self, Self) -> Bool
 pub fn NativeWebSocketOverflowPolicy::output(Self, &Logger) -> Unit
@@ -56,9 +57,7 @@ pub(all) enum WebSocketEvent {
 
 pub(all) struct WebSocketHandler((WebSocketEvent) -> Unit)
 
-pub struct WebSocketPeer {
-  // private fields
-}
+type WebSocketPeer
 pub fn WebSocketPeer::WebSocketPeer(connection_id~ : String, params? : Map[String, String]) -> Self
 pub fn WebSocketPeer::binary(Self, Bytes) -> Unit
 pub fn WebSocketPeer::connection_id(Self) -> String

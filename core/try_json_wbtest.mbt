@@ -1,9 +1,10 @@
 ///|
 #warnings("-unnecessary_annotation")
+#derive(FromJson, ToJson, Eq, Debug)
 struct TryJsonTestUser {
   name : String
   age : Int32
-} derive(FromJson, ToJson, Eq, Debug)
+}
 
 ///|
 pub extend TryJsonTestUser with @json.FromJson::{from_json}

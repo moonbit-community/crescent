@@ -1,0 +1,193 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/async/signal",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/env",
+}
+----
+
+///|
+async fn write_stderr(msg : StringView) -> Unit {
+  @stdio.stderr.text.write(msg) catch {
+    _ => ()
+  }
+}
+
+///|
+async fn parse_target() -> String {
+  let args = @env.args()
+  match args {
+    [_] => "native"
+    [_, "-h" | "--help"] => {
+      println("usage: moon run --target native e2e/run.mbtx -- [native|wasm]")
+      @env.exit(0)
+    }
+    [_, "native"] => "native"
+    [_, "wasm"] => "wasm"
+    _ => {
+      write_stderr(
+        "usage: moon run --target native e2e/run.mbtx -- [native|wasm]\n",
+      )
+      @env.exit(2)
+    }
+  }
+}
+
+///|
+async fn collect_hurl_files(dir : String) -> Array[String] {
+  let entries = @fs.readdir(dir, sort=true)
+  let files : Array[String] = []
+  for name in entries {
+    if name.has_suffix(".hurl") {
+      files.push("\{dir}/\{name}")
+    }
+  }
+  files.sort_by(String::lexical_compare)
+  files
+}
+
+///|
+async fn stop_server(server : @process.OrphanProcess) -> Unit nocancel {
+  @async.protect_from_cancel(() => {
+    defer server.close()
+    let pid = server.pid.to_string()
+    // `moon run` spawns the actual server (server.exe / moonrun) as a child, so
+    // stopping `moon` first can orphan that grandchild. Kill moon's children
+    // first, then stop moon itself.
+    ignore(@process.run("pkill", ["-P", pid], stdout=Discard, stderr=Discard)) catch {
+      _ => ()
+    }
+    ignore(@process.run("kill", ["-TERM", pid], stdout=Discard, stderr=Discard)) catch {
+      _ => ()
+    }
+    let exited = @async.with_timeout_opt(2000, () => server.wait()) catch {
+      _ => None
+    }
+    if exited is None {
+      ignore(
+        @process.run(
+          "pkill",
+          ["-KILL", "-P", pid],
+          stdout=Discard,
+          stderr=Discard,
+        ),
+      ) catch {
+        _ => ()
+      }
+      ignore(
+        @process.run("kill", ["-KILL", pid], stdout=Discard, stderr=Discard),
+      ) catch {
+        _ => ()
+      }
+      ignore(server.wait()) catch {
+        _ => ()
+      }
+    }
+  })
+}
+
+///|
+async fn dump_server_log(target : String, server_log : String) -> Unit nocancel {
+  @async.protect_from_cancel(() => {
+    let content = @fs.read_text(server_log) catch { _ => "" }
+    if content.length() > 0 {
+      @stdio.stderr.text.write("--- e2e server output (\{target}) ---\n") catch {
+        _ => ()
+      }
+      @stdio.stderr.text.write(content) catch {
+        _ => ()
+      }
+      if !content.has_suffix("\n") {
+        @stdio.stderr.text.write("\n") catch {
+          _ => ()
+        }
+      }
+    }
+  })
+}
+
+///|
+fn main {
+  @signal.set_global_cancellation_signals([SIGINT, SIGTERM, SIGHUP])
+  let target = parse_target()
+  let hurl_files = collect_hurl_files("e2e/hurl") catch {
+    err => {
+      write_stderr("failed to list e2e/hurl: \{err}\n")
+      @env.exit(1)
+    }
+  }
+  if hurl_files.is_empty() {
+    write_stderr("no .hurl test files found in e2e/hurl\n")
+    @env.exit(1)
+  }
+
+  let tmp_dir = @fs.tmpdir(prefix="crescent-e2e-server-")
+  let server_log = "\{tmp_dir}/server.log"
+  let mut exit_code = 1
+
+  @async.with_task_group(group => {
+    group.add_defer(() => {
+      if exit_code != 0 {
+        dump_server_log(target, server_log)
+      }
+      @fs.remove(tmp_dir, recursive=true, allow_missing=true) catch {
+        _ => ()
+      }
+    })
+
+    // Redirect the server's output to a file rather than letting it inherit
+    // this script's stdout/stderr. A CI step is considered finished only once
+    // every process holding those pipes has exited, and the server outlives
+    // `moon`. Spawn as an orphan process so external cancellation does not race
+    // `SIGTERM` to `moon` against `stop_server`'s `pkill -P <moon_pid>`.
+    let server = @process.spawn_orphan(
+      "moon",
+      ["run", "e2e/server", "--target", target, "--diagnostic-limit", "0"],
+      stdout=ToFile(server_log),
+      stderr=DuplicateStdout,
+    )
+    group.add_defer(() => stop_server(server))
+
+    // Retry only the stateless health exchange while Moon builds and starts
+    // the server. Retrying the full suite would carry cookies across attempts.
+    let health = @process.run(
+      "hurl",
+      [
+        "--retry", "50", "--retry-interval", "200", "--to-entry", "1", "--variable",
+        "host=http://127.0.0.1:4010", "e2e/hurl/crescent.hurl",
+      ],
+      stdout=Discard,
+      stderr=Inherit,
+    )
+    if health.exit_code != 0 {
+      exit_code = health.exit_code
+      return
+    }
+
+    let test_args : Array[String] = [
+      "--test", "--variable", "host=http://127.0.0.1:4010",
+    ]
+    for file in hurl_files {
+      test_args.push(file)
+    }
+    let suite = @process.run("hurl", test_args, stdout=Inherit, stderr=Inherit)
+    exit_code = suite.exit_code
+  }) catch {
+    err => {
+      if @async.is_being_cancelled() {
+        raise err
+      }
+      write_stderr("e2e run failed: \{err}\n")
+      if exit_code == 0 {
+        exit_code = 1
+      }
+    }
+  }
+
+  if exit_code != 0 {
+    @env.exit(exit_code)
+  }
+}
