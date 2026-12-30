@@ -4,7 +4,7 @@ import {
 
 import {
   "bobzhang/crescent/test_client",
-  "moonbitlang/async",
+  "moonbitlang/core/async",
 } for "test"
 
 supported_targets = "-all+native+wasm"

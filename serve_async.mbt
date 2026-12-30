@@ -10,6 +10,7 @@ fn request_method_to_string(meth : @http.RequestMethod) -> String {
     Options => "OPTIONS"
     Trace => "TRACE"
     Patch => "PATCH"
+    Extension(m) => m
   }
 }
 
@@ -159,14 +160,14 @@ test "header_contains_token_case_insensitive returns false for missing header" {
 }
 
 ///|
-fn @http.Request::is_websocket_upgrade_request(request : Self) -> Bool {
+fn has_websocket_upgrade_headers(
+  headers : Map[@http.CaseInsensitiveString, String],
+) -> Bool {
   let has_connection_upgrade = header_contains_token_case_insensitive(
-    request.headers,
-    "connection",
-    "upgrade",
+    headers, "connection", "upgrade",
   )
   let has_websocket_upgrade = match
-    request.headers.get(CaseInsensitiveString("upgrade")) {
+    headers.get(CaseInsensitiveString("upgrade")) {
     Some(value) => value.trim().to_lower() == "websocket"
     None => false
   }
@@ -174,46 +175,40 @@ fn @http.Request::is_websocket_upgrade_request(request : Self) -> Bool {
 }
 
 ///|
+fn @http.RequestHeader::is_websocket_upgrade_request(request : Self) -> Bool {
+  has_websocket_upgrade_headers(request.headers)
+}
+
+///|
 test "is_websocket_upgrade_request returns true with both headers" {
-  let request : @http.Request = {
-    meth: Get,
-    path: "/",
-    headers: to_async_headers({
-      "Connection": "upgrade",
-      "Upgrade": "websocket",
-    }),
-  }
-  debug_inspect(request.is_websocket_upgrade_request(), content="true")
+  let headers = to_async_headers({
+    "Connection": "upgrade",
+    "Upgrade": "websocket",
+  })
+  debug_inspect(has_websocket_upgrade_headers(headers), content="true")
 }
 
 ///|
 test "is_websocket_upgrade_request returns false without Connection header" {
-  let request : @http.Request = {
-    meth: Get,
-    path: "/",
-    headers: to_async_headers({ "Upgrade": "websocket" }),
-  }
-  debug_inspect(request.is_websocket_upgrade_request(), content="false")
+  let headers = to_async_headers({ "Upgrade": "websocket" })
+  debug_inspect(has_websocket_upgrade_headers(headers), content="false")
 }
 
 ///|
 test "is_websocket_upgrade_request returns false without Upgrade header" {
-  let request : @http.Request = {
-    meth: Get,
-    path: "/",
-    headers: to_async_headers({ "Connection": "upgrade" }),
-  }
-  debug_inspect(request.is_websocket_upgrade_request(), content="false")
+  let headers = to_async_headers({ "Connection": "upgrade" })
+  debug_inspect(has_websocket_upgrade_headers(headers), content="false")
 }
 
 ///|
 test "is_websocket_upgrade_request returns false with empty headers" {
-  let request : @http.Request = { meth: Get, path: "/", headers: {}, }
-  debug_inspect(request.is_websocket_upgrade_request(), content="false")
+  debug_inspect(has_websocket_upgrade_headers({}), content="false")
 }
 
 ///|
-fn looks_like_websocket_handshake_request(request : @http.Request) -> Bool {
+fn looks_like_websocket_handshake_request(
+  request : @http.RequestHeader,
+) -> Bool {
   let websocket_upgrade_header = match
     request.headers.get(CaseInsensitiveString("upgrade")) {
     Some(value) => value.trim().to_lower() == "websocket"
@@ -351,8 +346,7 @@ fn App::lookup_http_route(
 async fn App::handle_request(
   self : App,
   ws_runtime_id : String,
-  request : @http.Request,
-  body_reader : &@io.Reader,
+  request : @http.RequestHeader,
   conn : @http.ServerConnection,
   options : NativeServeOptions,
 ) -> Unit {
@@ -439,7 +433,7 @@ async fn App::handle_request(
     // appropriate 413/408 response itself; we just early-return if rejected.
     match
       read_request_body_with_policy_async(
-        request, body_reader, conn, max_request_body_bytes, request_body_read_timeout_ms,
+        request, conn, max_request_body_bytes, request_body_read_timeout_ms,
       ) {
       Body(request_body) => request_body
       RequestRejected => return
@@ -509,16 +503,12 @@ async fn run_native_server(
 ) -> Unit {
   match options.max_connections {
     Some(max_connections) =>
-      server.run_forever(allow_failure=true, max_connections~, (
-        request,
-        body_reader,
-        conn,
-      ) => {
-        app.handle_request(ws_runtime_id, request, body_reader, conn, options)
+      server.run_forever(allow_failure=true, max_connections~, (request, conn) => {
+        app.handle_request(ws_runtime_id, request, conn, options)
       })
     None =>
-      server.run_forever(allow_failure=true, (request, body_reader, conn) => {
-        app.handle_request(ws_runtime_id, request, body_reader, conn, options)
+      server.run_forever(allow_failure=true, (request, conn) => {
+        app.handle_request(ws_runtime_id, request, conn, options)
       })
   }
 }
@@ -589,7 +579,7 @@ pub async fn App::serve_on(
                 // Accept loop is the main function of inner group.
                 // When it exits, inner group waits for handler children.
                 for ;; {
-                  let (conn, _addr) = server.accept() catch {
+                  let conn = server.accept() catch {
                     _ => break // server closed, stop accepting
                   }
                   match sem {
@@ -609,10 +599,7 @@ pub async fn App::serve_on(
                           break
                         }
                       }
-                      let body_reader : &@io.Reader = conn
-                      self.handle_request(
-                        ws_runtime_id, request, body_reader, conn, options,
-                      ) catch {
+                      self.handle_request(ws_runtime_id, request, conn, options) catch {
                         _ => {
                           conn.close()
                           break

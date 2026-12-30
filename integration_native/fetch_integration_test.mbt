@@ -59,14 +59,17 @@ async test "fetch preserves explicit content-type without duplicate request head
   let raw_headers = Ref("")
   @async.with_task_group(group => {
     let server = @socket.TcpServer(@socket.Addr::parse("127.0.0.1:0"))
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     group.spawn_bg(() => {
       defer server.close()
-      let (conn, _) = server.accept()
+      let conn = server.accept()
       defer conn.close()
-      raw_headers.val = conn.read_until("\r\n\r\n").unwrap_or("")
+      raw_headers.val = match conn.read_until(b"\r\n\r\n") {
+        Some(bytes) => @utf8.decode(bytes) catch { _ => "" }
+        None => ""
+      }
       conn.write(
-        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
       )
     })
 

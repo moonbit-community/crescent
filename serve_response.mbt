@@ -178,7 +178,7 @@ async fn send_raw_response_async(
   }
   conn.enter_passthrough_mode()
   conn.write(raw_response.contents())
-  conn.flush()
+  conn.flush_partial_data()
   conn.close()
 }
 
@@ -219,7 +219,7 @@ fn response_forbids_body(
 
 ///|
 async fn send_response_async(
-  request : @http.Request,
+  request : @http.RequestHeader,
   conn : @http.ServerConnection,
   response : HttpResponse,
   responder : &Responder,
@@ -253,7 +253,7 @@ async fn send_response_async(
 
 ///|
 async fn send_response_and_close_async(
-  request : @http.Request,
+  request : @http.RequestHeader,
   conn : @http.ServerConnection,
   response : HttpResponse,
 ) -> Unit {
@@ -286,7 +286,7 @@ async fn send_response_and_close_async(
 
 ///|
 async fn send_request_entity_too_large_async(
-  request : @http.Request,
+  request : @http.RequestHeader,
   conn : @http.ServerConnection,
 ) -> Unit {
   let response = HttpResponse(status_code=RequestEntityTooLarge).body(
@@ -298,7 +298,7 @@ async fn send_request_entity_too_large_async(
 
 ///|
 async fn send_request_timeout_async(
-  request : @http.Request,
+  request : @http.RequestHeader,
   conn : @http.ServerConnection,
 ) -> Unit {
   let response = HttpResponse(status_code=RequestTimeout).body(
@@ -310,7 +310,7 @@ async fn send_request_timeout_async(
 
 ///|
 async fn send_not_found_async(
-  request : @http.Request,
+  request : @http.RequestHeader,
   conn : @http.ServerConnection,
 ) -> Unit {
   let response = HttpResponse(status_code=NotFound).body("Not Found")
@@ -320,7 +320,7 @@ async fn send_not_found_async(
 
 ///|
 async fn send_gateway_timeout_async(
-  request : @http.Request,
+  request : @http.RequestHeader,
   conn : @http.ServerConnection,
 ) -> Unit {
   let response = HttpResponse(status_code=GatewayTimeout).body(

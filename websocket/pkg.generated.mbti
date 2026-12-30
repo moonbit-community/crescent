@@ -2,7 +2,7 @@
 package "bobzhang/crescent/websocket"
 
 import {
-  "moonbitlang/async/http",
+  "moonbitlang/core/async/http",
   "moonbitlang/core/debug",
 }
 
@@ -17,7 +17,7 @@ pub fn cleanup_runtime(String) -> Unit
 
 pub fn connection_is_registered(String) -> Bool
 
-pub async fn handle_route_async(String, @http.Request, @http.ServerConnection, WebSocketHandler, Map[String, String], Int32?, Int32, NativeWebSocketOverflowPolicy, Int32?) -> Unit
+pub async fn handle_route_async(String, @http.RequestHeader, @http.ServerConnection, WebSocketHandler, Map[String, String], Int32?, Int32, NativeWebSocketOverflowPolicy, Int32?) -> Unit
 
 pub fn registered_connection_count() -> Int32
 

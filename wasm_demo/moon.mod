@@ -4,7 +4,6 @@ version = "0.1.1"
 
 import {
   "bobzhang/crescent@0.11.1",
-  "moonbitlang/async@0.22.11",
 }
 
 readme = "README.mbt.md"

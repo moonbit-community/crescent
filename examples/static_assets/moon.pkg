@@ -1,5 +1,5 @@
 import {
-  "moonbitlang/async",
+  "moonbitlang/core/async",
   "bobzhang/crescent",
   "bobzhang/crescent/static_file",
 }

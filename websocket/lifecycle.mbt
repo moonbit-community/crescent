@@ -99,19 +99,21 @@ async fn read_native_ws_message_contents(
     None =>
       Some(
         match message.kind {
-          Text => Text(message.read_all().text())
-          Binary => Binary(message.read_all().binary())
+          Text => Text(message.text.read_all())
+          Binary => Binary(message.read_all())
         },
       )
     Some(limit) => {
       let buffer = Buffer()
+      let chunk_buf = FixedArray::make(1024, b'\x00')
       let mut total = 0
       for ;; {
         let next_chunk_size = next_native_ws_message_chunk_size(limit, total)
-        guard message.read_some(max_len=next_chunk_size) is Some(chunk) else {
+        let n = message.read_into(chunk_buf.mut_view(end=next_chunk_size))
+        if n == 0 {
           return Some(decode_native_ws_message(message.kind, buffer.contents()))
         }
-        if native_ws_chunk_exceeds_limit(limit, total, chunk.length()) {
+        if native_ws_chunk_exceeds_limit(limit, total, n) {
           ws.send_close(
             code=MessageTooBig,
             reason=NATIVE_WS_MESSAGE_TOO_BIG_REASON,
@@ -120,8 +122,10 @@ async fn read_native_ws_message_contents(
           }
           return None
         }
-        total += chunk.length()
-        buffer.write_bytesview(chunk)
+        total += n
+        for i in 0..<n {
+          buffer.write_byte(chunk_buf[i])
+        }
       }
     }
   }
@@ -141,27 +145,19 @@ async fn send_native_ws_shutdown_close(
 ///|
 fn normalize_native_websocket_request_headers(
   headers : Map[@http.CaseInsensitiveString, String],
-) -> Map[@http.CaseInsensitiveString, String] {
-  let normalized : Map[@http.CaseInsensitiveString, String] = Map([])
-  headers.each((key, value) => {
-    let normalized_value = match key.0.to_lower() {
+) -> Unit {
+  for pair in headers.to_array() {
+    let (key, value) = pair
+    match key.0.to_lower() {
       "connection" =>
-        value.split(",").map(token => token.trim()).to_array().join(", ")
+        headers.set(
+          key,
+          value.split(",").map(token => token.trim()).to_array().join(", "),
+        )
       "upgrade" | "sec-websocket-version" | "sec-websocket-key" =>
-        value.trim().to_owned()
-      _ => value
+        headers.set(key, value.trim().to_owned())
+      _ => ()
     }
-    normalized.set(key, normalized_value)
-  })
-  normalized
-}
-
-///|
-fn normalize_native_websocket_request(request : @http.Request) -> @http.Request {
-  {
-    meth: request.meth,
-    path: request.path,
-    headers: normalize_native_websocket_request_headers(request.headers),
   }
 }
 
@@ -221,7 +217,7 @@ fn normalize_native_websocket_request(request : @http.Request) -> @http.Request 
 ///   on any exception inside the Close handler.
 pub async fn handle_route_async(
   runtime_id : String,
-  request : @http.Request,
+  request : @http.RequestHeader,
   conn : @http.ServerConnection,
   handler : WebSocketHandler,
   params : Map[String, String],
@@ -233,15 +229,11 @@ pub async fn handle_route_async(
   // -------------------------------------------------------------------------
   // Phase 1: Handshake
   // -------------------------------------------------------------------------
-  // normalize_native_websocket_request canonicalizes header casing/whitespace
-  // so from_http_server's strict RFC 6455 validation accepts real-world
-  // clients (browsers tend to use "Upgrade, keep-alive" etc.).
-  let ws = try
-    @async_websocket.from_http_server(
-      normalize_native_websocket_request(request),
-      conn,
-    )
-  catch {
+  // normalize_native_websocket_request_headers canonicalizes header
+  // casing/whitespace so from_http_server's strict RFC 6455 validation
+  // accepts real-world clients (browsers tend to use "Upgrade, keep-alive" etc.).
+  normalize_native_websocket_request_headers(request.headers)
+  let ws = try @async_websocket.from_http_server(request, conn) catch {
     // Handshake failed: return silently. `conn` is still owned by the
     // caller's keep-alive loop, which will close it. We do NOT want to send
     // a Close event to the user handler (Open never fired).

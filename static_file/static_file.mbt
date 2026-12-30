@@ -127,7 +127,9 @@ pub impl ServeStaticProvider for StaticFileProvider with fn get_meta(
         Some(file) => {
           defer file.close()
           let size = file.size() catch { _ => return None }
-          let (mtime_sec, mtime_nsec) = file.mtime() catch { _ => return None }
+          let mtime = file.mtime() catch { _ => return None }
+          let mtime_sec = mtime.sec()
+          let mtime_nsec = mtime.subsec_nanos()
           Some(
             @crescent.StaticAssetMeta(
               etag=static_asset_etag(mtime_sec, mtime_nsec, size),
@@ -158,7 +160,9 @@ pub impl ServeStaticProvider for StaticFileProvider with fn get_contents(
           defer file.close()
           let headers = try {
             let size = file.size()
-            let (mtime_sec, mtime_nsec) = file.mtime()
+            let mtime = file.mtime()
+            let mtime_sec = mtime.sec()
+            let mtime_nsec = mtime.subsec_nanos()
             let headers : Map[String, String] = Map([])
             headers.set("Content-Length", size.to_string())
             headers.set("ETag", static_asset_etag(mtime_sec, mtime_nsec, size))
@@ -174,7 +178,7 @@ pub impl ServeStaticProvider for StaticFileProvider with fn get_contents(
           } catch {
             _ => {}
           }
-          try file.read_all().binary() catch {
+          try file.read_all() catch {
             _ => @crescent.HttpResponse(status_code=NotFound).body("Not Found")
           } noraise {
             contents =>

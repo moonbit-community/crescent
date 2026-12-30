@@ -1,11 +1,10 @@
 import {
   "bobzhang/crescent",
-  "moonbitlang/async",
-  "moonbitlang/async/fs",
-  "moonbitlang/async/http",
-  "moonbitlang/async/io",
-  "moonbitlang/async/os_error",
-  "moonbitlang/async/socket",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/http",
+  "moonbitlang/core/async/os_error",
+  "moonbitlang/core/async/socket",
 }
 
 supported_targets = "-all+native+wasm"

@@ -1,8 +1,8 @@
 import {
-  "moonbitlang/async",
-  "moonbitlang/async/http",
-  "moonbitlang/async/os_error",
-  "moonbitlang/async/socket",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/http",
+  "moonbitlang/core/async/os_error",
+  "moonbitlang/core/async/socket",
   "moonbitlang/core/encoding/utf8",
   "bobzhang/crescent",
   "bobzhang/crescent/httputil",
