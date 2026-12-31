@@ -18,9 +18,8 @@ async fn allocate_direct_lifecycle_server() -> @http.Server {
     _ => raise DirectLifecycleSocketBindUnavailable
   }
   Server(addr, reuse_addr=true) catch {
-    @os_error.OSError(errno, ..) if errno == 1 =>
-      raise DirectLifecycleSocketBindUnavailable
-    @os_error.OSError(_) as err if err.is_EACCES() =>
+    @os_error.OsError(AccessDenied, ..)
+    | @os_error.OsError(_, raw_code=1, ..) =>
       raise DirectLifecycleSocketBindUnavailable
     err => fail("unexpected bind check failure: \{err}")
   }
@@ -64,10 +63,10 @@ async test "outgoing queue is closed before Close handler fires" {
   defer cleanup_runtime(runtime_id)
   @async.with_task_group(group => {
     let server = allocate_direct_lifecycle_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     group.spawn_bg(no_wait=true, allow_failure=true, () => {
       for ;; {
-        let (conn, _addr) = server.accept() catch { _ => break }
+        let conn = server.accept() catch { _ => break }
         group.spawn_bg(allow_failure=true, () => {
           let req = conn.read_request()
           handle_route_async(

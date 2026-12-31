@@ -1,5 +1,5 @@
 ///|
-fn request_content_length(request : @http.Request) -> Int32? {
+fn request_content_length(request : @http.RequestHeader) -> Int32? {
   match request.headers.get(CaseInsensitiveString("content-length")) {
     Some(value) => Some(@string.parse_int(value) catch { _ => return None })
     None => None
@@ -90,13 +90,12 @@ test "native_request_body_chunk_exceeds_limit returns false when chunk fits" {
 
 ///|
 async fn read_request_body_async(
-  request : @http.Request,
-  body_reader : &@io.Reader,
+  request : @http.RequestHeader,
   conn : @http.ServerConnection,
   max_request_body_bytes : Int32?,
 ) -> RequestBodyReadOutcome {
   match max_request_body_bytes {
-    None => Body(body_reader.read_all().binary())
+    None => Body(conn.read_all())
     Some(limit) => {
       match request_content_length(request) {
         Some(content_length) if content_length > limit => {
@@ -106,18 +105,22 @@ async fn read_request_body_async(
         _ => ()
       }
       let buffer = Buffer()
+      let chunk_buf = FixedArray::make(1024, b'\x00')
       let mut total = 0
       for ;; {
         let next_chunk_size = next_native_request_body_chunk_size(limit, total)
-        guard body_reader.read_some(max_len=next_chunk_size) is Some(chunk) else {
+        let n = conn.read_into(chunk_buf.mut_view(end=next_chunk_size))
+        if n == 0 {
           return Body(buffer.contents())
         }
-        if native_request_body_chunk_exceeds_limit(limit, total, chunk.length()) {
+        if native_request_body_chunk_exceeds_limit(limit, total, n) {
           send_request_entity_too_large_async(request, conn)
           return RequestRejected
         }
-        total += chunk.length()
-        buffer.write_bytesview(chunk)
+        total += n
+        for i in 0..<n {
+          buffer.write_byte(chunk_buf[i])
+        }
       }
     }
   }
@@ -125,8 +128,7 @@ async fn read_request_body_async(
 
 ///|
 async fn read_request_body_with_policy_async(
-  request : @http.Request,
-  body_reader : &@io.Reader,
+  request : @http.RequestHeader,
   conn : @http.ServerConnection,
   max_request_body_bytes : Int32?,
   request_body_read_timeout_ms : Int32?,
@@ -135,9 +137,7 @@ async fn read_request_body_with_policy_async(
     Some(request_body_read_timeout_ms) =>
       match
         @async.with_timeout_opt(request_body_read_timeout_ms, () => {
-          read_request_body_async(
-            request, body_reader, conn, max_request_body_bytes,
-          )
+          read_request_body_async(request, conn, max_request_body_bytes)
         }) {
         Some(outcome) => outcome
         None => {
@@ -145,9 +145,6 @@ async fn read_request_body_with_policy_async(
           RequestRejected
         }
       }
-    None =>
-      read_request_body_async(
-        request, body_reader, conn, max_request_body_bytes,
-      )
+    None => read_request_body_async(request, conn, max_request_body_bytes)
   }
 }

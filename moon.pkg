@@ -4,10 +4,9 @@ import {
   "bobzhang/crescent/router",
   "bobzhang/crescent/cookie",
   "bobzhang/crescent/websocket" @ws,
-  "moonbitlang/async",
-  "moonbitlang/async/http",
-  "moonbitlang/async/io",
-  "moonbitlang/async/socket",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/http",
+  "moonbitlang/core/async/socket",
   "moonbitlang/core/json",
   "moonbitlang/core/string",
   "moonbitlang/core/test",
@@ -21,8 +20,8 @@ import {
 } for "test"
 
 import {
-  "moonbitlang/async/os_error",
-  "moonbitlang/async/websocket",
+  "moonbitlang/core/async/os_error",
+  "moonbitlang/core/async/websocket",
   "moonbitlang/core/debug",
 } for "wbtest"
 

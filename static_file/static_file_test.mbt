@@ -10,9 +10,8 @@ async fn allocate_test_server() -> @http.Server {
     _ => raise SocketBindUnavailable
   }
   @http.Server(addr, reuse_addr=true) catch {
-    @os_error.OSError(errno, ..) if errno == 1 => raise SocketBindUnavailable
-    @os_error.OSError(_) as err if err.is_EACCES() =>
-      raise SocketBindUnavailable
+    @os_error.OsError(AccessDenied, ..)
+    | @os_error.OsError(_, raw_code=1, ..) => raise SocketBindUnavailable
     err => fail("unexpected bind check failure: \{err}")
   }
 }
@@ -36,7 +35,7 @@ async fn with_test_server(
   run_test : async (Int32) -> Unit,
 ) -> Unit {
   let server = allocate_test_server()
-  let port = server.addr.port()
+  let port = server.local_addr().port.to_int()
   app.get("/__app_ready", _ => "ready")
   @async.with_task_group(group => {
     group.spawn_bg(no_wait=true, () => app.serve_on(server))
@@ -51,8 +50,8 @@ async fn issue_request(
   meth : @http.RequestMethod,
   path : String,
   headers? : Map[String, String],
-) -> (@http.Response, Bytes) {
-  let client = @http.Client("http://127.0.0.1:\{port}")
+) -> (@http.ResponseHeader, Bytes) {
+  let client = @http.ClientConnection("http://127.0.0.1:\{port}")
   defer client.close()
   let extra_headers : Map[@http.CaseInsensitiveString, String] = Map([])
   if headers is Some(headers) {
@@ -60,7 +59,7 @@ async fn issue_request(
   }
   client.request(meth, path, extra_headers~)
   let response = client.end_request()
-  let response_body = client.read_all().binary()
+  let response_body = client.read_all()
   (response, response_body)
 }
 
@@ -153,14 +152,14 @@ async test "static_file serves files and directory index" {
     assert_eq(file_response.code, 200)
     assert_eq(
       file_body.binary(),
-      @fs.read_file("static_file/testdata/hello.txt").binary(),
+      @fs.read_binary("static_file/testdata/hello.txt"),
     )
 
     let (index_response, index_body) = @http.get(localhost_url(port, "/assets"))
     assert_eq(index_response.code, 200)
     assert_eq(
       index_body.binary(),
-      @fs.read_file("static_file/testdata/index.html").binary(),
+      @fs.read_binary("static_file/testdata/index.html"),
     )
   }) catch {
     SocketBindUnavailable => return
@@ -182,7 +181,7 @@ async test "static_file serves head and validates etags" {
     assert_eq(get_response.code, 200)
     assert_eq(
       get_body.binary(),
-      @fs.read_file("static_file/testdata/hello.txt").binary(),
+      @fs.read_binary("static_file/testdata/hello.txt"),
     )
     let etag = get_response.headers.get("etag").unwrap_or("")
     guard etag != "" else {
@@ -252,10 +251,7 @@ async test "static_file serves head and validates etags" {
       headers={ "If-Modified-Since": "Thu, 01 Jan 1970 00:00:00 GMT" },
     )
     assert_eq(stale_response.code, 200)
-    assert_eq(
-      stale_body,
-      @fs.read_file("static_file/testdata/hello.txt").binary(),
-    )
+    assert_eq(stale_body, @fs.read_binary("static_file/testdata/hello.txt"))
 
     let (precedence_response, precedence_body) = issue_request(
       port,
@@ -269,7 +265,7 @@ async test "static_file serves head and validates etags" {
     assert_eq(precedence_response.code, 200)
     assert_eq(
       precedence_body,
-      @fs.read_file("static_file/testdata/hello.txt").binary(),
+      @fs.read_binary("static_file/testdata/hello.txt"),
     )
   }) catch {
     SocketBindUnavailable => return
@@ -293,7 +289,7 @@ async test "static_file respects grouped mounts and blocks traversal" {
     assert_eq(file_response.code, 200)
     assert_eq(
       file_body.binary(),
-      @fs.read_file("static_file/testdata/hello.txt").binary(),
+      @fs.read_binary("static_file/testdata/hello.txt"),
     )
 
     let (missing_response, missing_body) = @http.get(

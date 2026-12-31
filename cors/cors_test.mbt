@@ -116,9 +116,8 @@ async fn allocate_test_server() -> @http.Server {
     _ => raise SocketBindUnavailable
   }
   @http.Server(addr, reuse_addr=true) catch {
-    @os_error.OSError(errno, ..) if errno == 1 => raise SocketBindUnavailable
-    @os_error.OSError(_) as err if err.is_EACCES() =>
-      raise SocketBindUnavailable
+    @os_error.OsError(AccessDenied, ..)
+    | @os_error.OsError(_, raw_code=1, ..) => raise SocketBindUnavailable
     err => fail("unexpected bind check failure: \{err}")
   }
 }
@@ -142,7 +141,7 @@ async fn with_test_server(
   run_test : async (Int32) -> Unit,
 ) -> Unit {
   let server = allocate_test_server()
-  let port = server.addr.port()
+  let port = server.local_addr().port.to_int()
   app.get("/__cors_ready", _ => "ready")
   @async.with_task_group(group => {
     group.spawn_bg(no_wait=true, () => app.serve_on(server))
@@ -157,8 +156,8 @@ async fn issue_request(
   meth : @http.RequestMethod,
   path : String,
   headers? : Map[String, String],
-) -> (@http.Response, Bytes) {
-  let client = @http.Client("http://127.0.0.1:\{port}")
+) -> (@http.ResponseHeader, Bytes) {
+  let client = @http.ClientConnection("http://127.0.0.1:\{port}")
   defer client.close()
   let extra_headers : Map[@http.CaseInsensitiveString, String] = Map([])
   if headers is Some(headers) {
@@ -166,7 +165,7 @@ async fn issue_request(
   }
   client.request(meth, path, extra_headers~)
   let response = client.end_request()
-  let response_body = client.read_all().binary()
+  let response_body = client.read_all()
   (response, response_body)
 }
 
@@ -177,8 +176,11 @@ async fn issue_raw_request_headers(port : Int32, request : String) -> String {
   }
   let client = @socket.Tcp::connect(addr)
   defer client.close()
-  client.write(request)
-  client.read_until("\r\n\r\n").unwrap_or("")
+  client.write(@utf8.encode(request))
+  match client.read_until(b"\r\n\r\n") {
+    Some(bytes) => @utf8.decode(bytes) catch { _ => "" }
+    None => ""
+  }
 }
 
 ///|

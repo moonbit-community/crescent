@@ -273,7 +273,7 @@ pub async fn fetch(
   ignore(mode)
   let (req_body, req_headers) = prepare_fetch_payload_bytes(body, data, headers)
   let (protocol, host, port, path) = resolve_fetch_url(url)
-  let client = @http.Client(fetch_origin(protocol, host, port)) catch {
+  let client = @http.ClientConnection(fetch_origin(protocol, host, port)) catch {
     err => raise FetchError::RequestFailed("\{err}")
   }
   defer client.close()
@@ -293,9 +293,9 @@ pub async fn fetch(
   } catch {
     err => raise FetchError::RequestFailed("\{err}")
   }
-  let response_body = client.read_all().binary() catch {
-      err => raise FetchError::RequestFailed("\{err}")
-    }
+  let response_body = client.read_all() catch {
+    err => raise FetchError::RequestFailed(@debug.to_string(err))
+  }
   let response_headers : Map[String, String] = Map([])
   response.headers.each((k, v) => response_headers.set(k.0.to_lower(), v))
   HttpResponse(

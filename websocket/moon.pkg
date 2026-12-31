@@ -1,13 +1,13 @@
 import {
-  "moonbitlang/async",
-  "moonbitlang/async/http",
-  "moonbitlang/async/websocket" @async_websocket,
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/http",
+  "moonbitlang/core/async/websocket" @async_websocket,
   "moonbitlang/core/encoding/utf8",
 }
 
 import {
-  "moonbitlang/async/socket",
-  "moonbitlang/async/os_error",
+  "moonbitlang/core/async/socket",
+  "moonbitlang/core/async/os_error",
 } for "wbtest"
 
 supported_targets = "-all+native+wasm"

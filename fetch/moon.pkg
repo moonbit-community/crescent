@@ -2,7 +2,8 @@ import {
   "bobzhang/crescent/core",
   "bobzhang/crescent/uri",
   "bobzhang/crescent/httputil",
-  "moonbitlang/async/http",
+  "moonbitlang/core/async/http",
+  "moonbitlang/core/debug",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/test",
 }

@@ -10,9 +10,8 @@ async fn allocate_websocket_lifecycle_server() -> @http.Server {
     _ => raise WebSocketLifecycleSocketBindUnavailable
   }
   Server(addr, reuse_addr=true) catch {
-    @os_error.OSError(errno, ..) if errno == 1 =>
-      raise WebSocketLifecycleSocketBindUnavailable
-    @os_error.OSError(_) as err if err.is_EACCES() =>
+    @os_error.OsError(AccessDenied, ..)
+    | @os_error.OsError(_, raw_code=1, ..) =>
       raise WebSocketLifecycleSocketBindUnavailable
     err => fail("unexpected bind check failure: \{err}")
   }
@@ -92,7 +91,7 @@ async test "serve_on clears websocket runtime state on cancellation" {
 
   @async.with_task_group(group => {
     let server = allocate_websocket_lifecycle_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     let task = group.spawn(no_wait=true, () => app.serve_on(server))
     wait_until_websocket_lifecycle_ready(port)
 
@@ -101,7 +100,7 @@ async test "serve_on clears websocket runtime state on cancellation" {
 
     client.send_text("publish")
     debug_inspect(
-      client.recv().read_all().text(),
+      client.recv().text.read_all(),
       content=(
         #|"fanout"
       ),
@@ -149,7 +148,7 @@ async test "serve_on_until clears websocket runtime state on shutdown signal" {
 
   @async.with_task_group(group => {
     let server = allocate_websocket_lifecycle_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     let shutdown = @async.Queue(kind=Blocking(0))
     let task = group.spawn(no_wait=true, () => app.serve_on(server, shutdown~))
     wait_until_websocket_lifecycle_ready(port)
@@ -159,7 +158,7 @@ async test "serve_on_until clears websocket runtime state on shutdown signal" {
 
     client.send_text("publish")
     debug_inspect(
-      client.recv().read_all().text(),
+      client.recv().text.read_all(),
       content=(
         #|"fanout"
       ),
@@ -197,7 +196,7 @@ async test "serve_on_until clears websocket runtime state on shutdown signal" {
 async test "serve_on removes websocket channel subscriptions on close" {
   @async.with_task_group(group => {
     let server = allocate_websocket_lifecycle_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     let channel = "room-close-cleanup-\{port}"
     let app = App()
     app.get("/__ws_lifecycle_ready", _ => "ready")
@@ -232,7 +231,7 @@ async test "serve_on removes websocket channel subscriptions on close" {
 
     client2.send_text("publish")
     debug_inspect(
-      client2.recv().read_all().text(),
+      client2.recv().text.read_all(),
       content=(
         #|"fanout"
       ),
@@ -260,7 +259,7 @@ async test "serve_on makes closed websocket peers inert after unregister" {
   let closed_peer : Ref[WebSocketPeer?] = Ref(None)
   @async.with_task_group(group => {
     let server = allocate_websocket_lifecycle_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     let channel = "room-stale-peer-\{port}"
     let app = App()
     app.get("/__ws_lifecycle_ready", _ => "ready")
@@ -290,13 +289,13 @@ async test "serve_on makes closed websocket peers inert after unregister" {
 
     client1.send_text("publish")
     debug_inspect(
-      client1.recv().read_all().text(),
+      client1.recv().text.read_all(),
       content=(
         #|"fanout"
       ),
     )
     debug_inspect(
-      client2.recv().read_all().text(),
+      client2.recv().text.read_all(),
       content=(
         #|"fanout"
       ),
@@ -318,13 +317,13 @@ async test "serve_on makes closed websocket peers inert after unregister" {
 
     client2.send_text("poke-stale")
     debug_inspect(
-      @async.with_timeout_opt(100, () => client2.recv().read_all().text()),
+      @async.with_timeout_opt(100, () => client2.recv().text.read_all()),
       content="None",
     )
 
     client2.send_text("publish")
     debug_inspect(
-      client2.recv().read_all().text(),
+      client2.recv().text.read_all(),
       content=(
         #|"fanout"
       ),
@@ -359,7 +358,7 @@ async test "serve_on cleans up channel membership after client close" {
   let close_channel_members : Ref[Int32?] = Ref(None)
   @async.with_task_group(group => {
     let server = allocate_websocket_lifecycle_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     let channel = "room-close-order-\{port}"
     let app = App()
     app.get("/__ws_lifecycle_ready", _ => "ready")
@@ -415,7 +414,7 @@ async test "serve_on cleans up channel membership after client close" {
 
     client2.send_text("publish")
     debug_inspect(
-      client2.recv().read_all().text(),
+      client2.recv().text.read_all(),
       content=(
         #|"fanout"
       ),
@@ -445,7 +444,7 @@ async test "serve_on cleans up subscriptions added during close handler" {
   let close_late_members : Ref[Int32?] = Ref(None)
   @async.with_task_group(group => {
     let server = allocate_websocket_lifecycle_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     let primary_channel = "room-close-primary-\{port}"
     let late_channel = "room-close-late-\{port}"
     let app = App()
@@ -522,7 +521,7 @@ async test "serve_on handles unsubscribe then subscribe mutations during close h
   let close_late_members : Ref[Int32?] = Ref(None)
   @async.with_task_group(group => {
     let server = allocate_websocket_lifecycle_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     let primary_channel = "room-close-swap-primary-\{port}"
     let late_channel = "room-close-swap-late-\{port}"
     let app = App()
@@ -638,8 +637,8 @@ async test "serve_on keeps close-handler mutations isolated across reused app ru
   @async.with_task_group(group => {
     let server1 = allocate_websocket_lifecycle_server()
     let server2 = allocate_websocket_lifecycle_server()
-    let port1 = server1.addr.port()
-    let port2 = server2.addr.port()
+    let port1 = server1.local_addr().port.to_int()
+    let port2 = server2.local_addr().port.to_int()
     let task1 = group.spawn(no_wait=true, () => app.serve_on(server1))
     let task2 = group.spawn(no_wait=true, () => app.serve_on(server2))
     wait_until_websocket_lifecycle_ready(port1)
@@ -697,7 +696,7 @@ async test "serve_on keeps close-handler mutations isolated across reused app ru
 
     client2.send_text("publish")
     debug_inspect(
-      client2.recv().read_all().text(),
+      client2.recv().text.read_all(),
       content=(
         #|"fanout"
       ),
@@ -740,8 +739,8 @@ async test "serve_on cancellation stays isolated across reused app runtimes" {
   @async.with_task_group(group => {
     let server1 = allocate_websocket_lifecycle_server()
     let server2 = allocate_websocket_lifecycle_server()
-    let port1 = server1.addr.port()
-    let port2 = server2.addr.port()
+    let port1 = server1.local_addr().port.to_int()
+    let port2 = server2.local_addr().port.to_int()
     let task1 = group.spawn(no_wait=true, () => app.serve_on(server1))
     let task2 = group.spawn(no_wait=true, () => app.serve_on(server2))
     wait_until_websocket_lifecycle_ready(port1)
@@ -788,7 +787,7 @@ async test "serve_on cancellation stays isolated across reused app runtimes" {
 
     client2.send_text("publish")
     debug_inspect(
-      client2.recv().read_all().text(),
+      client2.recv().text.read_all(),
       content=(
         #|"fanout"
       ),
@@ -826,8 +825,8 @@ async test "serve_on_until shutdown stays isolated across reused app runtimes" {
   @async.with_task_group(group => {
     let server1 = allocate_websocket_lifecycle_server()
     let server2 = allocate_websocket_lifecycle_server()
-    let port1 = server1.addr.port()
-    let port2 = server2.addr.port()
+    let port1 = server1.local_addr().port.to_int()
+    let port2 = server2.local_addr().port.to_int()
     let shutdown1 = @async.Queue(kind=Unbounded)
     let shutdown2 = @async.Queue(kind=Unbounded)
     let task1 = group.spawn(no_wait=true, () => {
@@ -883,7 +882,7 @@ async test "serve_on_until shutdown stays isolated across reused app runtimes" {
 
     client2.send_text("publish")
     debug_inspect(
-      client2.recv().read_all().text(),
+      client2.recv().text.read_all(),
       content=(
         #|"fanout"
       ),
@@ -924,8 +923,8 @@ async test "serve_on_until queue close clears reused app websocket runtimes" {
   @async.with_task_group(group => {
     let server1 = allocate_websocket_lifecycle_server()
     let server2 = allocate_websocket_lifecycle_server()
-    let port1 = server1.addr.port()
-    let port2 = server2.addr.port()
+    let port1 = server1.local_addr().port.to_int()
+    let port2 = server2.local_addr().port.to_int()
     let shutdown = @async.Queue(kind=Blocking(0))
     let task1 = group.spawn(no_wait=true, () => app.serve_on(server1, shutdown~))
     let task2 = group.spawn(no_wait=true, () => app.serve_on(server2, shutdown~))
@@ -994,8 +993,8 @@ async test "serve_on_until queue close clears remaining reused runtime after can
   @async.with_task_group(group => {
     let server1 = allocate_websocket_lifecycle_server()
     let server2 = allocate_websocket_lifecycle_server()
-    let port1 = server1.addr.port()
-    let port2 = server2.addr.port()
+    let port1 = server1.local_addr().port.to_int()
+    let port2 = server2.local_addr().port.to_int()
     let shutdown = @async.Queue(kind=Unbounded)
     let task1 = group.spawn(no_wait=true, () => app.serve_on(server1, shutdown~))
     let task2 = group.spawn(no_wait=true, () => app.serve_on(server2, shutdown~))
@@ -1043,7 +1042,7 @@ async test "serve_on_until queue close clears remaining reused runtime after can
 
     client2.send_text("publish")
     debug_inspect(
-      client2.recv().read_all().text(),
+      client2.recv().text.read_all(),
       content=(
         #|"fanout"
       ),
@@ -1085,8 +1084,8 @@ async test "serve_on_until shutdown signal wakes one reused runtime" {
   @async.with_task_group(group => {
     let server1 = allocate_websocket_lifecycle_server()
     let server2 = allocate_websocket_lifecycle_server()
-    let port1 = server1.addr.port()
-    let port2 = server2.addr.port()
+    let port1 = server1.local_addr().port.to_int()
+    let port2 = server2.local_addr().port.to_int()
     let shutdown = @async.Queue(kind=Blocking(0))
     let task1 = group.spawn(no_wait=true, () => app.serve_on(server1, shutdown~))
     let task2 = group.spawn(no_wait=true, () => app.serve_on(server2, shutdown~))
@@ -1114,14 +1113,14 @@ async test "serve_on_until shutdown signal wakes one reused runtime" {
 
     shutdown.put(())
     let client1_after = @async.with_timeout_opt(300, () => {
-      try client1.recv().read_all().text() catch {
+      try client1.recv().text.read_all() catch {
         err => Err(err)
       } noraise {
         text => Ok(text)
       }
     })
     let client2_after = @async.with_timeout_opt(300, () => {
-      try client2.recv().read_all().text() catch {
+      try client2.recv().text.read_all() catch {
         err => Err(err)
       } noraise {
         text => Ok(text)
@@ -1174,7 +1173,7 @@ async test "serve_on_until shutdown signal wakes one reused runtime" {
         }
         client2.send_text("publish")
         debug_inspect(
-          client2.recv().read_all().text(),
+          client2.recv().text.read_all(),
           content=(
             #|"fanout"
           ),
@@ -1244,7 +1243,7 @@ async test "serve_on_until shutdown signal wakes one reused runtime" {
               None => ()
             }
             client1.send_text("publish")
-            debug_inspect(client1.recv().read_all().text(), content="fanout")
+            debug_inspect(client1.recv().text.read_all(), content="fanout")
             try shutdown.try_put(()) catch {
               err =>
                 fail(
@@ -1307,8 +1306,8 @@ async test "serve_on_until queue close clears surviving reused runtime after shu
   @async.with_task_group(group => {
     let server1 = allocate_websocket_lifecycle_server()
     let server2 = allocate_websocket_lifecycle_server()
-    let port1 = server1.addr.port()
-    let port2 = server2.addr.port()
+    let port1 = server1.local_addr().port.to_int()
+    let port2 = server2.local_addr().port.to_int()
     let shutdown = @async.Queue(kind=Blocking(0))
     let task1 = group.spawn(no_wait=true, () => app.serve_on(server1, shutdown~))
     let task2 = group.spawn(no_wait=true, () => app.serve_on(server2, shutdown~))
@@ -1336,14 +1335,14 @@ async test "serve_on_until queue close clears surviving reused runtime after shu
 
     shutdown.put(())
     let client1_after = @async.with_timeout_opt(300, () => {
-      try client1.recv().read_all().text() catch {
+      try client1.recv().text.read_all() catch {
         err => Err(err)
       } noraise {
         text => Ok(text)
       }
     })
     let client2_after = @async.with_timeout_opt(300, () => {
-      try client2.recv().read_all().text() catch {
+      try client2.recv().text.read_all() catch {
         err => Err(err)
       } noraise {
         text => Ok(text)
@@ -1396,7 +1395,7 @@ async test "serve_on_until queue close clears surviving reused runtime after shu
         }
         client2.send_text("publish")
         debug_inspect(
-          client2.recv().read_all().text(),
+          client2.recv().text.read_all(),
           content=(
             #|"fanout"
           ),
@@ -1454,7 +1453,7 @@ async test "serve_on_until queue close clears surviving reused runtime after shu
               None => ()
             }
             client1.send_text("publish")
-            debug_inspect(client1.recv().read_all().text(), content="fanout")
+            debug_inspect(client1.recv().text.read_all(), content="fanout")
             shutdown.close()
             match @async.with_timeout_opt(200, () => task1.wait()) {
               Some(_) => ()

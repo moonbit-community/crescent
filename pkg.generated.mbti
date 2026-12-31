@@ -4,8 +4,8 @@ package "bobzhang/crescent"
 import {
   "bobzhang/crescent/core",
   "bobzhang/crescent/websocket",
-  "moonbitlang/async/aqueue",
-  "moonbitlang/async/http",
+  "moonbitlang/core/async/aqueue",
+  "moonbitlang/core/async/http",
   "moonbitlang/core/buffer",
   "moonbitlang/core/debug",
   "moonbitlang/core/json",

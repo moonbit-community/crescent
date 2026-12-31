@@ -16,9 +16,8 @@ async fn allocate_test_server() -> @http.Server {
     _ => raise SocketBindUnavailable
   }
   Server(addr, reuse_addr=true) catch {
-    @os_error.OSError(errno, ..) if errno == 1 => raise SocketBindUnavailable
-    @os_error.OSError(_) as err if err.is_EACCES() =>
-      raise SocketBindUnavailable
+    @os_error.OsError(AccessDenied, ..)
+    | @os_error.OsError(_, raw_code=1, ..) => raise SocketBindUnavailable
     err => fail("unexpected bind check failure: \{err}")
   }
 }
@@ -156,7 +155,7 @@ async fn with_test_server(
   run_test : async (Int32) -> Unit,
 ) -> Unit {
   let server = allocate_test_server()
-  let port = server.addr.port()
+  let port = server.local_addr().port.to_int()
   app.get("/__app_ready", _ => "ready")
   @async.with_task_group(group => {
     group.spawn_bg(no_wait=true, () => app.serve_on(server))
@@ -172,7 +171,7 @@ async fn with_test_server_options(
   run_test : async (Int32) -> Unit,
 ) -> Unit {
   let server = allocate_test_server()
-  let port = server.addr.port()
+  let port = server.local_addr().port.to_int()
   app.get("/__app_ready", _ => "ready")
   @async.with_task_group(group => {
     group.spawn_bg(no_wait=true, () => app.serve_on(server, options~))
@@ -190,18 +189,15 @@ async fn with_port_bound_test_server(
   let start_offset = @async.now().to_int() % 20_000
   for attempt = 0; attempt < 2_048; attempt = attempt + 1 {
     let port = 40_000 + (start_offset + attempt) % 20_000
-    let started = @async.with_task_group(group => {
+    let mut started = false
+    @async.with_task_group(group => {
       let task = group.spawn(no_wait=true, allow_failure=true, () => {
         app.serve(port~)
       })
       try @async.with_timeout_opt(50, () => task.wait()) catch {
-        @os_error.OSError(errno, ..) if errno == 1 =>
-          raise SocketBindUnavailable
-        @os_error.OSError(_) as err if err.is_EACCES() =>
-          raise SocketBindUnavailable
-        @os_error.OSError(errno, ..) if errno == 48 ||
-          errno == 98 ||
-          errno == 10048 => false
+        @os_error.OsError(AccessDenied, ..)
+        | @os_error.OsError(_, raw_code=1, ..) => raise SocketBindUnavailable
+        @os_error.OsError(_, raw_code=48 | 98 | 10048, ..) => ()
         err => raise err
       } noraise {
         Some(_) => raise ServerNotReady
@@ -212,7 +208,7 @@ async fn with_port_bound_test_server(
           ignore(task.wait()) catch {
             _ => ()
           }
-          true
+          started = true
         }
       }
     })
@@ -231,8 +227,8 @@ async fn with_two_test_servers(
 ) -> Unit {
   let server1 = allocate_test_server()
   let server2 = allocate_test_server()
-  let port1 = server1.addr.port()
-  let port2 = server2.addr.port()
+  let port1 = server1.local_addr().port.to_int()
+  let port2 = server2.local_addr().port.to_int()
   app1.get("/__app_ready", _ => "ready")
   app2.get("/__app_ready", _ => "ready")
   @async.with_task_group(group => {
@@ -251,8 +247,8 @@ async fn issue_request(
   path : String,
   body? : Bytes,
   headers? : Map[String, String],
-) -> (@http.Response, Bytes) {
-  let client = @http.Client("http://127.0.0.1:\{port}")
+) -> (@http.ResponseHeader, Bytes) {
+  let client = @http.ClientConnection("http://127.0.0.1:\{port}")
   defer client.close()
   let extra_headers : Map[@http.CaseInsensitiveString, String] = Map([])
   if headers is Some(headers) {
@@ -264,7 +260,7 @@ async fn issue_request(
     None => ()
   }
   let response = client.end_request()
-  let response_body = client.read_all().binary()
+  let response_body = client.read_all()
   (response, response_body)
 }
 
@@ -275,8 +271,11 @@ async fn issue_raw_request_headers(port : Int32, request : String) -> String {
   }
   let client = @socket.Tcp::connect(addr)
   defer client.close()
-  client.write(request)
-  client.read_until("\r\n\r\n").unwrap_or("")
+  client.write(@utf8.encode(request))
+  match client.read_until(b"\r\n\r\n") {
+    Some(bytes) => @utf8.decode(bytes) catch { _ => "" }
+    None => ""
+  }
 }
 
 ///|
@@ -289,13 +288,16 @@ async fn issue_raw_request_response(
   }
   let client = @socket.Tcp::connect(addr)
   defer client.close()
-  client.write(request)
+  client.write(@utf8.encode(request))
   read_raw_http_response(client)
 }
 
 ///|
 async fn read_raw_http_response(client : @socket.Tcp) -> (String, String) {
-  let headers = client.read_until("\r\n\r\n").unwrap_or("")
+  let headers = match client.read_until(b"\r\n\r\n") {
+    Some(bytes) => @utf8.decode(bytes) catch { _ => "" }
+    None => ""
+  }
   let body = if raw_header_value(headers, "Transfer-Encoding")
     .unwrap_or("")
     .to_lower()
@@ -313,7 +315,7 @@ async fn read_raw_http_response(client : @socket.Tcp) -> (String, String) {
           }
         }
       }
-      None => @utf8.decode(client.read_all().binary()) catch { _ => "" }
+      None => @utf8.decode(client.read_all()) catch { _ => "" }
     }
   }
   (headers, body)
@@ -334,7 +336,10 @@ fn repeated_ascii_text(piece : String, count : Int32) -> String {
 async fn read_chunked_http_body(client : @socket.Tcp) -> String {
   let buffer = Buffer()
   for ;; {
-    let chunk_len_line = client.read_until("\r\n").unwrap_or("")
+    let chunk_len_line = match client.read_until(b"\r\n") {
+      Some(bytes) => @utf8.decode(bytes) catch { _ => "" }
+      None => ""
+    }
     guard chunk_len_line != "" else {
       fail("unexpected EOF while reading chunked response size")
     }
@@ -382,7 +387,7 @@ fn websocket_close_code_from_wire(code : UInt32) -> @websocket.CloseCode {
 
 ///|
 async fn read_raw_websocket_close_frame(
-  client : @http.Client,
+  client : @http.ClientConnection,
 ) -> (@websocket.CloseCode, String?) {
   let (opcode, payload) = read_raw_websocket_frame(client)
   assert_eq(opcode, 0x08)
@@ -399,7 +404,7 @@ async fn read_raw_websocket_close_frame(
 
 ///|
 async fn read_raw_websocket_frame_opt(
-  client : @http.Client,
+  client : @http.ClientConnection,
   timeout_ms : Int32,
 ) -> (Int32, Bytes)? {
   let header = match
@@ -425,7 +430,9 @@ async fn read_raw_websocket_frame_opt(
 }
 
 ///|
-async fn read_raw_websocket_frame(client : @http.Client) -> (Int32, Bytes) {
+async fn read_raw_websocket_frame(
+  client : @http.ClientConnection,
+) -> (Int32, Bytes) {
   match read_raw_websocket_frame_opt(client, 200) {
     Some(frame) => frame
     None => fail("timed out waiting for websocket frame header")
@@ -438,12 +445,12 @@ async fn issue_raw_websocket_close(
   path : String,
   frames : Array[Bytes],
 ) -> (@websocket.CloseCode, String?) {
-  let http_client = @http.Client("http://127.0.0.1:\{port}")
+  let http_client = @http.ClientConnection("http://127.0.0.1:\{port}")
   defer http_client.close()
   ignore(@websocket.from_http_client(http_client, path))
   for frame in frames {
     http_client.write(frame)
-    http_client.flush()
+    http_client.flush_partial_data()
   }
   read_raw_websocket_close_frame(http_client)
 }
@@ -461,7 +468,11 @@ fn raw_websocket_close_frame(code : UInt16, reason : Bytes) -> Bytes {
   Bytes::from_array(
     [
       b'\x88',
-      payload_len.to_byte(),
+      (0x80 | payload_len).to_byte(),
+      b'\x00',
+      b'\x00',
+      b'\x00',
+      b'\x00',
       ..uint16_be_bytes(code).to_array(),
       ..reason.to_array(),
     ],
@@ -471,7 +482,15 @@ fn raw_websocket_close_frame(code : UInt16, reason : Bytes) -> Bytes {
 ///|
 fn raw_websocket_small_frame(first_byte : Byte, payload : Bytes) -> Bytes {
   Bytes::from_array(
-    [first_byte, payload.length().to_byte(), ..payload.to_array()],
+    [
+      first_byte,
+      (0x80 | payload.length()).to_byte(),
+      b'\x00',
+      b'\x00',
+      b'\x00',
+      b'\x00',
+      ..payload.to_array(),
+    ],
   )
 }
 
@@ -542,7 +561,7 @@ async test "serve strips query and reads put bodies" {
     )
     inspect(response1.headers.get("x-lang").unwrap_or(""), content="en")
 
-    let (response2, body2) = @http.put(
+    let (response2, body2) = @http.put_text(
       localhost_url(port, "/echo/native?kind=test"),
       "payload",
     )
@@ -620,7 +639,7 @@ async test "serve keeps invalid websocket opcodes connection-local and stays hea
     "ok"
   })
   with_test_server(app, port => {
-    let http_client = @http.Client("http://127.0.0.1:\{port}")
+    let http_client = @http.ClientConnection("http://127.0.0.1:\{port}")
     defer http_client.close()
     let ws_client = @websocket.from_http_client(http_client, "/ws")
     defer ws_client.close()
@@ -629,7 +648,7 @@ async test "serve keeps invalid websocket opcodes connection-local and stays hea
         http_client.write(Bytes::from_array([b'\x8b', b'\x00']))
       })
       try
-        @async.with_timeout_opt(200, () => ws_client.recv().read_all().binary())
+        @async.with_timeout_opt(200, () => ws_client.recv().read_all())
       catch {
         @websocket.ConnectionClosed(ProtocolError, Some(reason)) =>
           inspect(reason, content="Invalid OP code 11")
@@ -662,7 +681,7 @@ async test "serve keeps invalid websocket opcodes connection-local and stays hea
     let healthy_ws_client = @websocket.connect("ws://127.0.0.1:\{port}/ws")
     defer healthy_ws_client.close()
     healthy_ws_client.send_text("ok")
-    inspect(healthy_ws_client.recv().read_all().text(), content="ok")
+    inspect(healthy_ws_client.recv().text.read_all(), content="ok")
     healthy_ws_client.send_close()
     @async.retry(FixedDelay(20), max_retry=50, () => {
       guard opened.val == 2 && closed.val == 2 else { raise ServerNotReady }
@@ -706,9 +725,7 @@ async test "serve keeps invalid websocket text payloads connection-local and sta
     ..start_message(Text)
     ..write(Bytes::from_array([b'\x80']))
     .end_message()
-    try
-      @async.with_timeout_opt(200, () => client.recv().read_all().binary())
-    catch {
+    try @async.with_timeout_opt(200, () => client.recv().read_all()) catch {
       @websocket.ConnectionClosed(InvalidFramePayload, Some(reason)) =>
         inspect(reason, content="Text message is not valid UTF8")
       @websocket.ConnectionClosed(code, reason) =>
@@ -739,7 +756,7 @@ async test "serve keeps invalid websocket text payloads connection-local and sta
     let healthy_ws_client = @websocket.connect("ws://127.0.0.1:\{port}/ws")
     defer healthy_ws_client.close()
     healthy_ws_client.send_text("ok")
-    inspect(healthy_ws_client.recv().read_all().text(), content="ok")
+    inspect(healthy_ws_client.recv().text.read_all(), content="ok")
     healthy_ws_client.send_close()
     @async.retry(FixedDelay(20), max_retry=50, () => {
       guard opened.val == 2 && closed.val == 2 else { raise ServerNotReady }
@@ -782,16 +799,14 @@ async test "serve keeps websocket protocol edge failures connection-local and st
       expected_code : @websocket.CloseCode,
       expected_reason : String,
     ) -> Unit {
-      let http_client = @http.Client("http://127.0.0.1:\{port}")
+      let http_client = @http.ClientConnection("http://127.0.0.1:\{port}")
       defer http_client.close()
       let ws_client = @websocket.from_http_client(http_client, "/ws")
       defer ws_client.close()
       @async.with_task_group(group => {
         group.spawn_bg(() => http_client.write(frame))
         try
-          @async.with_timeout_opt(200, () => {
-            ws_client.recv().read_all().binary()
-          })
+          @async.with_timeout_opt(200, () => ws_client.recv().read_all())
         catch {
           @websocket.ConnectionClosed(code, Some(reason)) => {
             assert_eq(code, expected_code)
@@ -841,7 +856,7 @@ async test "serve keeps websocket protocol edge failures connection-local and st
     let healthy_ws_client = @websocket.connect("ws://127.0.0.1:\{port}/ws")
     defer healthy_ws_client.close()
     healthy_ws_client.send_text("ok")
-    inspect(healthy_ws_client.recv().read_all().text(), content="ok")
+    inspect(healthy_ws_client.recv().text.read_all(), content="ok")
     healthy_ws_client.send_close()
     @async.retry(FixedDelay(20), max_retry=50, () => {
       guard opened.val == 3 && closed.val == 3 else { raise ServerNotReady }
@@ -898,8 +913,8 @@ async test "serve keeps websocket sequencing and control-size failures connectio
 
     expect_bad_ws_frames(
       [
-        Bytes::from_array([b'\x01', b'\x00']),
-        Bytes::from_array([b'\x81', b'\x00']),
+        Bytes::from_array([b'\x01', b'\x80', b'\x00', b'\x00', b'\x00', b'\x00']),
+        Bytes::from_array([b'\x81', b'\x80', b'\x00', b'\x00', b'\x00', b'\x00']),
       ],
       ProtocolError,
       "New message within a fragmented message",
@@ -911,7 +926,15 @@ async test "serve keeps websocket sequencing and control-size failures connectio
     expect_bad_ws_frames(
       [
         Bytes::from_array(
-          [b'\x89', 126, ..u16_to_bytes(too_long_control_len).to_array()],
+          [
+            b'\x89',
+            b'\xfe',
+            ..u16_to_bytes(too_long_control_len).to_array(),
+            b'\x00',
+            b'\x00',
+            b'\x00',
+            b'\x00',
+          ],
         ),
       ],
       MessageTooBig,
@@ -932,7 +955,7 @@ async test "serve keeps websocket sequencing and control-size failures connectio
     let healthy_ws_client = @websocket.connect("ws://127.0.0.1:\{port}/ws")
     defer healthy_ws_client.close()
     healthy_ws_client.send_text("ok")
-    inspect(healthy_ws_client.recv().read_all().text(), content="ok")
+    inspect(healthy_ws_client.recv().text.read_all(), content="ok")
     healthy_ws_client.send_close()
     @async.retry(FixedDelay(20), max_retry=50, () => {
       guard opened.val == 3 && closed.val == 3 else { raise ServerNotReady }
@@ -981,7 +1004,9 @@ async test "serve keeps websocket continuation and length-format failures connec
     }
 
     expect_bad_ws_frames(
-      [Bytes::from_array([b'\x80', b'\x00'])],
+      [
+        Bytes::from_array([b'\x80', b'\x80', b'\x00', b'\x00', b'\x00', b'\x00']),
+      ],
       ProtocolError,
       "Unexpected continuation frame",
     )
@@ -990,7 +1015,11 @@ async test "serve keeps websocket continuation and length-format failures connec
     })
 
     expect_bad_ws_frames(
-      [Bytes::from_array([b'\x81', 126, b'\x00', b'\x7d'])],
+      [
+        Bytes::from_array([
+          b'\x81', b'\xfe', b'\x00', b'\x7d', b'\x00', b'\x00', b'\x00', b'\x00',
+        ]),
+      ],
       ProtocolError,
       "Invalid payload length format",
     )
@@ -1001,8 +1030,8 @@ async test "serve keeps websocket continuation and length-format failures connec
     expect_bad_ws_frames(
       [
         Bytes::from_array([
-          b'\x81', 127, b'\xff', b'\xff', b'\xff', b'\xff', b'\xff', b'\xff', b'\xff',
-          b'\xff',
+          b'\x81', b'\xff', b'\xff', b'\xff', b'\xff', b'\xff', b'\xff', b'\xff',
+          b'\xff', b'\xff', b'\x00', b'\x00', b'\x00', b'\x00',
         ]),
       ],
       ProtocolError,
@@ -1023,7 +1052,7 @@ async test "serve keeps websocket continuation and length-format failures connec
     let healthy_ws_client = @websocket.connect("ws://127.0.0.1:\{port}/ws")
     defer healthy_ws_client.close()
     healthy_ws_client.send_text("ok")
-    inspect(healthy_ws_client.recv().read_all().text(), content="ok")
+    inspect(healthy_ws_client.recv().text.read_all(), content="ok")
     healthy_ws_client.send_close()
     @async.retry(FixedDelay(20), max_retry=50, () => {
       guard opened.val == 4 && closed.val == 4 else { raise ServerNotReady }
@@ -1081,7 +1110,7 @@ async test "serve echoes websocket close reasons and stays healthy" {
     let healthy_ws_client = @websocket.connect("ws://127.0.0.1:\{port}/ws")
     defer healthy_ws_client.close()
     healthy_ws_client.send_text("ok")
-    inspect(healthy_ws_client.recv().read_all().text(), content="ok")
+    inspect(healthy_ws_client.recv().text.read_all(), content="ok")
     healthy_ws_client.send_close()
     @async.retry(FixedDelay(20), max_retry=50, () => {
       guard opened.val == 2 && closed.val == 2 else { raise ServerNotReady }
@@ -1139,7 +1168,7 @@ async test "serve rejects invalid websocket close reasons and stays healthy" {
     let healthy_ws_client = @websocket.connect("ws://127.0.0.1:\{port}/ws")
     defer healthy_ws_client.close()
     healthy_ws_client.send_text("ok")
-    inspect(healthy_ws_client.recv().read_all().text(), content="ok")
+    inspect(healthy_ws_client.recv().text.read_all(), content="ok")
     healthy_ws_client.send_close()
     @async.retry(FixedDelay(20), max_retry=50, () => {
       guard opened.val == 2 && closed.val == 2 else { raise ServerNotReady }
@@ -1177,14 +1206,24 @@ async test "serve auto-replies to websocket ping frames without leaking control 
     "ok"
   })
   with_test_server(app, port => {
-    let http_client = @http.Client("http://127.0.0.1:\{port}")
+    let http_client = @http.ClientConnection("http://127.0.0.1:\{port}")
     defer http_client.close()
     let ws_client = @websocket.from_http_client(http_client, "/ws")
     defer ws_client.close()
 
     let ping_payload = b"pong"
     http_client.write(
-      Bytes::from_array([b'\x89', 0x04, ..ping_payload.to_array()]),
+      Bytes::from_array(
+        [
+          b'\x89',
+          b'\x84',
+          b'\x00',
+          b'\x00',
+          b'\x00',
+          b'\x00',
+          ..ping_payload.to_array(),
+        ],
+      ),
     )
     let (opcode, payload) = read_raw_websocket_frame(http_client)
     assert_eq(opcode, 0x0a)
@@ -1197,7 +1236,7 @@ async test "serve auto-replies to websocket ping frames without leaking control 
     assert_eq(messages.val, 0)
 
     ws_client.send_text("ok")
-    inspect(ws_client.recv().read_all().text(), content="ok")
+    inspect(ws_client.recv().text.read_all(), content="ok")
     ws_client.send_close()
     @async.retry(FixedDelay(20), max_retry=50, () => {
       guard opened.val == 1 && closed.val == 1 else { raise ServerNotReady }
@@ -1242,12 +1281,24 @@ async test "serve ignores unsolicited websocket pong frames without leaking cont
     "ok"
   })
   with_test_server(app, port => {
-    let http_client = @http.Client("http://127.0.0.1:\{port}")
+    let http_client = @http.ClientConnection("http://127.0.0.1:\{port}")
     defer http_client.close()
     let ws_client = @websocket.from_http_client(http_client, "/ws")
     defer ws_client.close()
 
-    http_client.write(Bytes::from_array([b'\x8a', 0x04, ..b"noop".to_array()]))
+    http_client.write(
+      Bytes::from_array(
+        [
+          b'\x8a',
+          b'\x84',
+          b'\x00',
+          b'\x00',
+          b'\x00',
+          b'\x00',
+          ..b"noop".to_array(),
+        ],
+      ),
+    )
     match read_raw_websocket_frame_opt(http_client, 100) {
       None => ()
       Some((opcode, payload)) =>
@@ -1258,7 +1309,7 @@ async test "serve ignores unsolicited websocket pong frames without leaking cont
     assert_eq(messages.val, 0)
 
     ws_client.send_text("ok")
-    inspect(ws_client.recv().read_all().text(), content="ok")
+    inspect(ws_client.recv().text.read_all(), content="ok")
     ws_client.send_close()
     @async.retry(FixedDelay(20), max_retry=50, () => {
       guard opened.val == 1 && closed.val == 1 else { raise ServerNotReady }
@@ -1303,7 +1354,7 @@ async test "serve routes fragmented websocket messages while replying to in-flig
     "ok"
   })
   with_test_server(app, port => {
-    let http_client = @http.Client("http://127.0.0.1:\{port}")
+    let http_client = @http.ClientConnection("http://127.0.0.1:\{port}")
     defer http_client.close()
     ignore(@websocket.from_http_client(http_client, "/ws"))
 
@@ -1348,7 +1399,7 @@ async test "serve routes fragmented websocket messages while replying to in-flig
     let healthy_ws_client = @websocket.connect("ws://127.0.0.1:\{port}/ws")
     defer healthy_ws_client.close()
     healthy_ws_client.send_text("ok")
-    inspect(healthy_ws_client.recv().read_all().text(), content="ok")
+    inspect(healthy_ws_client.recv().text.read_all(), content="ok")
     healthy_ws_client.send_close()
     @async.retry(FixedDelay(20), max_retry=50, () => {
       guard opened.val == 2 && closed.val == 2 else { raise ServerNotReady }
@@ -1386,7 +1437,7 @@ async test "serve replies to multiple websocket pings in order without leaking c
     "ok"
   })
   with_test_server(app, port => {
-    let http_client = @http.Client("http://127.0.0.1:\{port}")
+    let http_client = @http.ClientConnection("http://127.0.0.1:\{port}")
     defer http_client.close()
     ignore(@websocket.from_http_client(http_client, "/ws"))
 
@@ -1441,7 +1492,7 @@ async test "serve replies to multiple websocket pings in order without leaking c
     let healthy_ws_client = @websocket.connect("ws://127.0.0.1:\{port}/ws")
     defer healthy_ws_client.close()
     healthy_ws_client.send_text("fresh")
-    inspect(healthy_ws_client.recv().read_all().text(), content="fresh")
+    inspect(healthy_ws_client.recv().text.read_all(), content="fresh")
     healthy_ws_client.send_close()
     @async.retry(FixedDelay(20), max_retry=50, () => {
       guard opened.val == 2 && closed.val == 2 else { raise ServerNotReady }
@@ -1466,7 +1517,7 @@ async test "serve_on enforces max_connections" {
   app.get("/__app_ready", _ => "ready")
   @async.with_task_group(group => {
     let server = allocate_test_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     group.spawn_bg(no_wait=true, () => {
       app.serve_on(server, options=NativeServeOptions(max_connections=1))
     })
@@ -1555,13 +1606,13 @@ async test "serve_on enforces max_request_body_bytes for fixed-length bodies" {
   app.get("/__app_ready", _ => "ready")
   @async.with_task_group(group => {
     let server = allocate_test_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     group.spawn_bg(no_wait=true, () => {
       app.serve_on(server, options=NativeServeOptions(max_request_body_bytes=4))
     })
     wait_until_ready(port)
 
-    let (ok_response, ok_body) = @http.post(
+    let (ok_response, ok_body) = @http.post_text(
       localhost_url(port, "/body"),
       "moon",
       headers={ "Connection": "close" },
@@ -1570,7 +1621,7 @@ async test "serve_on enforces max_request_body_bytes for fixed-length bodies" {
     inspect(ok_body.text(), content="moon")
     assert_eq(handled.val, 1)
 
-    let (rejected_response, rejected_body) = @http.post(
+    let (rejected_response, rejected_body) = @http.post_text(
       localhost_url(port, "/body"),
       "moonbit",
       headers={ "Connection": "close" },
@@ -1606,13 +1657,13 @@ async test "serve_on treats max_request_body_bytes=0 as empty-body only" {
   app.get("/__app_ready", _ => "ready")
   @async.with_task_group(group => {
     let server = allocate_test_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     group.spawn_bg(no_wait=true, () => {
       app.serve_on(server, options=NativeServeOptions(max_request_body_bytes=0))
     })
     wait_until_ready(port)
 
-    let (empty_response, empty_body) = @http.post(
+    let (empty_response, empty_body) = @http.post_text(
       localhost_url(port, "/body"),
       "",
       headers={ "Connection": "close" },
@@ -1631,7 +1682,7 @@ async test "serve_on treats max_request_body_bytes=0 as empty-body only" {
     inspect(empty_chunked_body.trim(chars="\r\n"), content="0")
     assert_eq(handled.val, 2)
 
-    let (fixed_response, fixed_body) = @http.post(
+    let (fixed_response, fixed_body) = @http.post_text(
       localhost_url(port, "/body"),
       "x",
       headers={ "Connection": "close" },
@@ -1678,7 +1729,7 @@ async test "serve_on enforces max_request_body_bytes for chunked bodies" {
   app.get("/__app_ready", _ => "ready")
   @async.with_task_group(group => {
     let server = allocate_test_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     group.spawn_bg(no_wait=true, () => {
       app.serve_on(server, options=NativeServeOptions(max_request_body_bytes=4))
     })
@@ -1725,7 +1776,7 @@ async test "serve_on accepts exact-limit chunked bodies across multiple reads" {
   let chunk2 = repeated_ascii_text("b", 1024)
   @async.with_task_group(group => {
     let server = allocate_test_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     group.spawn_bg(no_wait=true, () => {
       app.serve_on(
         server,
@@ -2123,7 +2174,7 @@ async test "serve_on times out slow request bodies" {
   app.get("/__app_ready", _ => "ready")
   @async.with_task_group(group => {
     let server = allocate_test_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     group.spawn_bg(no_wait=true, () => {
       app.serve_on(
         server,
@@ -2138,7 +2189,7 @@ async test "serve_on times out slow request bodies" {
     let client = @socket.Tcp::connect(addr)
     defer client.close()
     client.write(
-      "POST /body HTTP/1.1\r\nHost: localhost\r\nContent-Length: 7\r\nConnection: close\r\n\r\nmoo",
+      b"POST /body HTTP/1.1\r\nHost: localhost\r\nContent-Length: 7\r\nConnection: close\r\n\r\nmoo",
     )
     @async.sleep(150)
     let (headers, body) = read_raw_http_response(client)
@@ -2192,7 +2243,7 @@ async test "serve_on preserves head content-length for oversized requests" {
   app.get("/__app_ready", _ => "ready")
   @async.with_task_group(group => {
     let server = allocate_test_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     group.spawn_bg(no_wait=true, () => {
       app.serve_on(server, options=NativeServeOptions(max_request_body_bytes=4))
     })
@@ -2282,7 +2333,7 @@ async test "serve_on_until stops on shutdown signal" {
   app.get("/__app_ready", _ => "ready")
   @async.with_task_group(group => {
     let server = allocate_test_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     let shutdown = @async.Queue(kind=Blocking(0))
     let task = group.spawn(no_wait=true, () => app.serve_on(server, shutdown~))
     wait_until_ready(port)
@@ -2315,8 +2366,8 @@ async test "serve_on_until broadcasts shutdown when the queue is closed" {
   @async.with_task_group(group => {
     let server1 = allocate_test_server()
     let server2 = allocate_test_server()
-    let port1 = server1.addr.port()
-    let port2 = server2.addr.port()
+    let port1 = server1.local_addr().port.to_int()
+    let port2 = server2.local_addr().port.to_int()
     let shutdown = @async.Queue(kind=Blocking(0))
     let task1 = group.spawn(no_wait=true, () => {
       app1.serve_on(server1, shutdown~)
@@ -2354,19 +2405,16 @@ async test "serve_until binds by port and stops on shutdown signal" {
   let start_offset = @async.now().to_int() % 20_000
   for attempt = 0; attempt < 2_048; attempt = attempt + 1 {
     let port = 40_000 + (start_offset + attempt) % 20_000
-    let started = @async.with_task_group(group => {
+    let mut started = false
+    @async.with_task_group(group => {
       let shutdown = @async.Queue(kind=Unbounded)
       let task = group.spawn(no_wait=true, allow_failure=true, () => {
         app.serve(port~, shutdown~)
       })
       try @async.with_timeout_opt(50, () => task.wait()) catch {
-        @os_error.OSError(errno, ..) if errno == 1 =>
-          raise SocketBindUnavailable
-        @os_error.OSError(_) as err if err.is_EACCES() =>
-          raise SocketBindUnavailable
-        @os_error.OSError(errno, ..) if errno == 48 ||
-          errno == 98 ||
-          errno == 10048 => false
+        @os_error.OsError(AccessDenied, ..)
+        | @os_error.OsError(_, raw_code=1, ..) => raise SocketBindUnavailable
+        @os_error.OsError(_, raw_code=48 | 98 | 10048, ..) => ()
         err => raise err
       } noraise {
         Some(_) => fail("serve_until exited before shutdown signal")
@@ -2377,7 +2425,7 @@ async test "serve_until binds by port and stops on shutdown signal" {
           inspect(body.text(), content="ready")
           shutdown.put(())
           match @async.with_timeout_opt(200, () => task.wait()) {
-            Some(_) => true
+            Some(_) => started = true
             None =>
               fail(
                 "timed out waiting for serve_until to stop after shutdown signal",
@@ -2427,7 +2475,7 @@ async test "serve mounts static assets by prefix" {
     assert_eq(response5.code, 200)
     inspect(body5.text(), content="index")
 
-    let (response6, _body6) = @http.post(
+    let (response6, _body6) = @http.post_text(
       localhost_url(port, "/assets/hello.txt"),
       "",
     )
@@ -2444,7 +2492,7 @@ async test "serve serves static assets from the root mount" {
   app.static_assets("", TestStaticProvider::{ })
   @async.with_task_group(group => {
     let server = allocate_test_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     group.spawn_bg(no_wait=true, () => app.serve_on(server))
     @async.retry(FixedDelay(20), max_retry=50, () => {
       let (response, _body) = @http.get(localhost_url(port, "/"))
@@ -2876,12 +2924,12 @@ async test "serve handles websocket text and binary messages" {
     client.send_text("moonbit")
     let text_reply = client.recv()
     debug_inspect(text_reply.kind, content="Text")
-    inspect(text_reply.read_all().text(), content="echo:moonbit")
+    inspect(text_reply.text.read_all(), content="echo:moonbit")
 
     client.send_binary(b"bytes")
     let binary_reply = client.recv()
     debug_inspect(binary_reply.kind, content="Binary")
-    inspect(binary_reply.read_all().text(), content="bytes")
+    inspect(binary_reply.text.read_all(), content="bytes")
 
     client.send_close()
     @async.retry(FixedDelay(20), max_retry=50, () => {
@@ -2918,10 +2966,10 @@ async test "serve drops oldest buffered websocket messages on overflow when conf
       let client = @websocket.connect("ws://127.0.0.1:\{port}/ws")
       defer client.close()
 
-      inspect(client.recv().read_all().text(), content="two")
-      inspect(client.recv().read_all().text(), content="three")
+      inspect(client.recv().text.read_all(), content="two")
+      inspect(client.recv().text.read_all(), content="three")
       debug_inspect(
-        @async.with_timeout_opt(100, () => client.recv().read_all().text()),
+        @async.with_timeout_opt(100, () => client.recv().text.read_all()),
         content="None",
       )
 
@@ -2953,10 +3001,10 @@ async test "serve drops oldest buffered websocket messages by default" {
       let client = @websocket.connect("ws://127.0.0.1:\{port}/ws")
       defer client.close()
 
-      inspect(client.recv().read_all().text(), content="two")
-      inspect(client.recv().read_all().text(), content="three")
+      inspect(client.recv().text.read_all(), content="two")
+      inspect(client.recv().text.read_all(), content="three")
       debug_inspect(
-        @async.with_timeout_opt(100, () => client.recv().read_all().text()),
+        @async.with_timeout_opt(100, () => client.recv().text.read_all()),
         content="None",
       )
 
@@ -2991,10 +3039,10 @@ async test "serve drops latest buffered websocket messages on overflow when conf
       let client = @websocket.connect("ws://127.0.0.1:\{port}/ws")
       defer client.close()
 
-      inspect(client.recv().read_all().text(), content="one")
-      inspect(client.recv().read_all().text(), content="two")
+      inspect(client.recv().text.read_all(), content="one")
+      inspect(client.recv().text.read_all(), content="two")
       debug_inspect(
-        @async.with_timeout_opt(100, () => client.recv().read_all().text()),
+        @async.with_timeout_opt(100, () => client.recv().text.read_all()),
         content="None",
       )
 
@@ -3027,10 +3075,10 @@ async test "serve closes websocket clients after read timeout between messages" 
       defer client.close()
 
       client.send_text("ping")
-      inspect(client.recv().read_all().text(), content="echo:ping")
+      inspect(client.recv().text.read_all(), content="echo:ping")
 
       try
-        @async.with_timeout_opt(250, () => client.recv().read_all().text())
+        @async.with_timeout_opt(250, () => client.recv().text.read_all())
       catch {
         @websocket.ConnectionClosed(GoingAway, Some(reason)) =>
           inspect(reason, content="websocket read timeout")
@@ -3090,7 +3138,7 @@ async test "serve closes oversized websocket text messages and stays healthy" {
       oversized_client.send_text("12345")
       try
         @async.with_timeout_opt(300, () => {
-          oversized_client.recv().read_all().text()
+          oversized_client.recv().text.read_all()
         })
       catch {
         @websocket.ConnectionClosed(MessageTooBig, Some(reason)) =>
@@ -3120,7 +3168,7 @@ async test "serve closes oversized websocket text messages and stays healthy" {
       defer healthy_client.close()
 
       healthy_client.send_text("1234")
-      inspect(healthy_client.recv().read_all().text(), content="echo:1234")
+      inspect(healthy_client.recv().text.read_all(), content="echo:1234")
       healthy_client.send_close()
 
       let (healthy_response, healthy_body) = @http.get(
@@ -3158,9 +3206,7 @@ async test "serve closes oversized websocket binary messages" {
       defer client.close()
 
       client.send_binary([0, 1, 2, 3, 4])
-      try
-        @async.with_timeout_opt(300, () => client.recv().read_all().binary())
-      catch {
+      try @async.with_timeout_opt(300, () => client.recv().read_all()) catch {
         @websocket.ConnectionClosed(MessageTooBig, Some(reason)) =>
           inspect(reason, content="websocket message too big")
         @websocket.ConnectionClosed(code, reason) =>
@@ -3219,10 +3265,10 @@ async test "serve treats websocket_max_message_bytes=0 as empty-message only" {
       defer empty_client.close()
 
       empty_client.send_text("")
-      inspect(empty_client.recv().read_all().text(), content="text:0")
+      inspect(empty_client.recv().text.read_all(), content="text:0")
 
       empty_client.send_binary(b"")
-      inspect(empty_client.recv().read_all().text(), content="binary:0")
+      inspect(empty_client.recv().text.read_all(), content="binary:0")
       empty_client.send_close()
 
       let oversized_client = @websocket.connect("ws://127.0.0.1:\{port}/ws")
@@ -3231,7 +3277,7 @@ async test "serve treats websocket_max_message_bytes=0 as empty-message only" {
       oversized_client.send_text("x")
       try
         @async.with_timeout_opt(300, () => {
-          oversized_client.recv().read_all().text()
+          oversized_client.recv().text.read_all()
         })
       catch {
         @websocket.ConnectionClosed(MessageTooBig, Some(reason)) =>
@@ -3255,7 +3301,7 @@ async test "serve treats websocket_max_message_bytes=0 as empty-message only" {
       oversized_binary_client.send_binary([0])
       try
         @async.with_timeout_opt(300, () => {
-          oversized_binary_client.recv().read_all().text()
+          oversized_binary_client.recv().text.read_all()
         })
       catch {
         @websocket.ConnectionClosed(MessageTooBig, Some(reason)) =>
@@ -3281,7 +3327,7 @@ async test "serve treats websocket_max_message_bytes=0 as empty-message only" {
       defer healthy_ws_client.close()
 
       healthy_ws_client.send_text("")
-      inspect(healthy_ws_client.recv().read_all().text(), content="text:0")
+      inspect(healthy_ws_client.recv().text.read_all(), content="text:0")
       healthy_ws_client.send_close()
 
       @async.retry(FixedDelay(20), max_retry=50, () => {
@@ -3335,7 +3381,7 @@ async test "serve enforces websocket_max_message_bytes across multiple reads" {
       oversized_client.send_text(repeated_ascii_text("a", 1537))
       try
         @async.with_timeout_opt(300, () => {
-          oversized_client.recv().read_all().text()
+          oversized_client.recv().text.read_all()
         })
       catch {
         @websocket.ConnectionClosed(MessageTooBig, Some(reason)) =>
@@ -3365,7 +3411,7 @@ async test "serve enforces websocket_max_message_bytes across multiple reads" {
       defer exact_limit_client.close()
 
       exact_limit_client.send_text(repeated_ascii_text("a", 1536))
-      inspect(exact_limit_client.recv().read_all().text(), content="1536")
+      inspect(exact_limit_client.recv().text.read_all(), content="1536")
       exact_limit_client.send_close()
     },
   ) catch {
@@ -3488,7 +3534,7 @@ async test "serve rejects invalid websocket handshakes on matched routes and sta
     defer client.close()
 
     client.send_text("ok")
-    inspect(client.recv().read_all().text(), content="ok")
+    inspect(client.recv().text.read_all(), content="ok")
     client.send_close()
     @async.retry(FixedDelay(20), max_retry=50, () => {
       guard opened.val == 1 && closed.val == 1 else { raise ServerNotReady }
@@ -3540,7 +3586,7 @@ async test "serve rejects unsupported websocket versions and non-get upgrades" {
     defer client.close()
 
     client.send_text("ok")
-    inspect(client.recv().read_all().text(), content="ok")
+    inspect(client.recv().text.read_all(), content="ok")
     client.send_close()
     @async.retry(FixedDelay(20), max_retry=50, () => {
       guard opened.val == 1 && closed.val == 1 else { raise ServerNotReady }
@@ -3579,7 +3625,7 @@ async test "serve closes the connection after rejected websocket upgrades" {
     defer client.close()
 
     client.write(
-      "POST /ws HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nContent-Length: 4\r\n\r\ndataGET /healthy HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+      b"POST /ws HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nContent-Length: 4\r\n\r\ndataGET /healthy HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
 
     let (rejected_headers, rejected_body) = read_raw_http_response(client)
@@ -3588,14 +3634,17 @@ async test "serve closes the connection after rejected websocket upgrades" {
     assert_eq(opened.val, 0)
     assert_eq(closed.val, 0)
 
-    let followup_headers = client.read_until("\r\n\r\n").unwrap_or("")
+    let followup_headers = match client.read_until(b"\r\n\r\n") {
+      Some(bytes) => @utf8.decode(bytes) catch { _ => "" }
+      None => ""
+    }
     assert_eq(followup_headers, "")
 
     let fresh_client = @websocket.connect("ws://127.0.0.1:\{port}/ws")
     defer fresh_client.close()
 
     fresh_client.send_text("ok")
-    inspect(fresh_client.recv().read_all().text(), content="ok")
+    inspect(fresh_client.recv().text.read_all(), content="ok")
     fresh_client.send_close()
     @async.retry(FixedDelay(20), max_retry=50, () => {
       guard opened.val == 1 && closed.val == 1 else { raise ServerNotReady }
@@ -3678,7 +3727,7 @@ async test "serve rejects malformed websocket-like requests on websocket routes 
     defer client.close()
 
     client.send_text("ok")
-    inspect(client.recv().read_all().text(), content="ok")
+    inspect(client.recv().text.read_all(), content="ok")
     client.send_close()
     @async.retry(FixedDelay(20), max_retry=50, () => {
       guard ws_opened.val == 1 && ws_closed.val == 1 else {
@@ -3773,7 +3822,7 @@ async test "serve matches grouped and dynamic websocket routes" {
     client.send_text("joined")
     let reply = client.recv()
     debug_inspect(reply.kind, content="Text")
-    inspect(reply.read_all().text(), content="group:joined")
+    inspect(reply.text.read_all(), content="group:joined")
     client.send_close()
   }) catch {
     SocketBindUnavailable => return
@@ -3799,14 +3848,14 @@ async test "serve keeps websocket subscriptions across events" {
     defer client2.close()
 
     client1.send_text("publish")
-    inspect(client1.recv().read_all().text(), content="fanout")
-    inspect(client2.recv().read_all().text(), content="fanout")
+    inspect(client1.recv().text.read_all(), content="fanout")
+    inspect(client2.recv().text.read_all(), content="fanout")
 
     client1.send_text("leave")
     client2.send_text("publish")
-    inspect(client2.recv().read_all().text(), content="fanout")
+    inspect(client2.recv().text.read_all(), content="fanout")
     debug_inspect(
-      @async.with_timeout_opt(100, () => client1.recv().read_all().text()),
+      @async.with_timeout_opt(100, () => client1.recv().text.read_all()),
       content="None",
     )
 
@@ -3836,17 +3885,17 @@ async test "serve lets close handlers publish to remaining websocket subscribers
     defer client2.close()
 
     client1.send_text("publish")
-    inspect(client1.recv().read_all().text(), content="fanout")
-    inspect(client2.recv().read_all().text(), content="fanout")
+    inspect(client1.recv().text.read_all(), content="fanout")
+    inspect(client2.recv().text.read_all(), content="fanout")
 
     client1.send_close()
-    match @async.with_timeout_opt(300, () => client2.recv().read_all().text()) {
+    match @async.with_timeout_opt(300, () => client2.recv().text.read_all()) {
       Some(message) => inspect(message, content="left")
       None => fail("timed out waiting for close handler fanout")
     }
 
     client2.send_text("publish")
-    inspect(client2.recv().read_all().text(), content="fanout")
+    inspect(client2.recv().text.read_all(), content="fanout")
     client2.send_close()
   }) catch {
     SocketBindUnavailable => return
@@ -3879,16 +3928,16 @@ async test "serve isolates websocket channels per app" {
     defer client2.close()
 
     client1.send_text("publish")
-    inspect(client1.recv().read_all().text(), content="alpha")
+    inspect(client1.recv().text.read_all(), content="alpha")
     debug_inspect(
-      @async.with_timeout_opt(100, () => client2.recv().read_all().text()),
+      @async.with_timeout_opt(100, () => client2.recv().text.read_all()),
       content="None",
     )
 
     client2.send_text("publish")
-    inspect(client2.recv().read_all().text(), content="beta")
+    inspect(client2.recv().text.read_all(), content="beta")
     debug_inspect(
-      @async.with_timeout_opt(100, () => client1.recv().read_all().text()),
+      @async.with_timeout_opt(100, () => client1.recv().text.read_all()),
       content="None",
     )
 
@@ -3917,16 +3966,16 @@ async test "serve isolates websocket channels per server invocation when reusing
     defer client2.close()
 
     client1.send_text("publish")
-    inspect(client1.recv().read_all().text(), content="fanout")
+    inspect(client1.recv().text.read_all(), content="fanout")
     debug_inspect(
-      @async.with_timeout_opt(100, () => client2.recv().read_all().text()),
+      @async.with_timeout_opt(100, () => client2.recv().text.read_all()),
       content="None",
     )
 
     client2.send_text("publish")
-    inspect(client2.recv().read_all().text(), content="fanout")
+    inspect(client2.recv().text.read_all(), content="fanout")
     debug_inspect(
-      @async.with_timeout_opt(100, () => client1.recv().read_all().text()),
+      @async.with_timeout_opt(100, () => client1.recv().text.read_all()),
       content="None",
     )
 
@@ -3958,27 +4007,26 @@ async test "serve isolates close-handler websocket fanout per reused app server"
     defer client2.close()
 
     client1a.send_close()
-    match
-      @async.with_timeout_opt(300, () => client1b.recv().read_all().text()) {
+    match @async.with_timeout_opt(300, () => client1b.recv().text.read_all()) {
       Some(message) => inspect(message, content="left")
       None => fail("timed out waiting for same-server close handler fanout")
     }
     debug_inspect(
-      @async.with_timeout_opt(100, () => client2.recv().read_all().text()),
+      @async.with_timeout_opt(100, () => client2.recv().text.read_all()),
       content="None",
     )
 
     client1b.send_text("publish")
-    inspect(client1b.recv().read_all().text(), content="fanout")
+    inspect(client1b.recv().text.read_all(), content="fanout")
     debug_inspect(
-      @async.with_timeout_opt(100, () => client2.recv().read_all().text()),
+      @async.with_timeout_opt(100, () => client2.recv().text.read_all()),
       content="None",
     )
 
     client2.send_text("publish")
-    inspect(client2.recv().read_all().text(), content="fanout")
+    inspect(client2.recv().text.read_all(), content="fanout")
     debug_inspect(
-      @async.with_timeout_opt(100, () => client1b.recv().read_all().text()),
+      @async.with_timeout_opt(100, () => client1b.recv().text.read_all()),
       content="None",
     )
 
@@ -4004,8 +4052,8 @@ async test "serve keeps other reused-app servers alive when one server is cancel
   @async.with_task_group(group => {
     let server1 = allocate_test_server()
     let server2 = allocate_test_server()
-    let port1 = server1.addr.port()
-    let port2 = server2.addr.port()
+    let port1 = server1.local_addr().port.to_int()
+    let port2 = server2.local_addr().port.to_int()
     let task1 = group.spawn(no_wait=true, () => app.serve_on(server1))
     group.spawn_bg(no_wait=true, () => app.serve_on(server2))
     wait_until_ready(port1)
@@ -4017,9 +4065,9 @@ async test "serve keeps other reused-app servers alive when one server is cancel
     defer client2.close()
 
     client1.send_text("publish")
-    inspect(client1.recv().read_all().text(), content="fanout")
+    inspect(client1.recv().text.read_all(), content="fanout")
     debug_inspect(
-      @async.with_timeout_opt(100, () => client2.recv().read_all().text()),
+      @async.with_timeout_opt(100, () => client2.recv().text.read_all()),
       content="None",
     )
 
@@ -4029,7 +4077,7 @@ async test "serve keeps other reused-app servers alive when one server is cancel
       Some(()),
     )
     try
-      @async.with_timeout_opt(300, () => client1.recv().read_all().text())
+      @async.with_timeout_opt(300, () => client1.recv().text.read_all())
     catch {
       @websocket.ConnectionClosed(GoingAway, Some(reason)) =>
         inspect(reason, content="websocket server shutdown")
@@ -4051,7 +4099,7 @@ async test "serve keeps other reused-app servers alive when one server is cancel
     }
 
     client2.send_text("publish")
-    inspect(client2.recv().read_all().text(), content="fanout")
+    inspect(client2.recv().text.read_all(), content="fanout")
   }) catch {
     SocketBindUnavailable => return
     err => raise err
@@ -4070,7 +4118,7 @@ async test "serve_on_until sends going-away close to websocket clients on shutdo
   })
   @async.with_task_group(group => {
     let server = allocate_test_server()
-    let port = server.addr.port()
+    let port = server.local_addr().port.to_int()
     let shutdown = @async.Queue(kind=Unbounded)
     let task = group.spawn(no_wait=true, () => app.serve_on(server, shutdown~))
     wait_until_ready(port)
@@ -4079,11 +4127,11 @@ async test "serve_on_until sends going-away close to websocket clients on shutdo
     defer client.close()
 
     client.send_text("ping")
-    inspect(client.recv().read_all().text(), content="ping")
+    inspect(client.recv().text.read_all(), content="ping")
 
     shutdown.put(())
     try
-      @async.with_timeout_opt(300, () => client.recv().read_all().text())
+      @async.with_timeout_opt(300, () => client.recv().text.read_all())
     catch {
       @websocket.ConnectionClosed(GoingAway, Some(reason)) =>
         inspect(reason, content="websocket server shutdown")
@@ -4126,8 +4174,8 @@ async test "serve_on_until broadcasts going-away close when the shutdown queue i
   @async.with_task_group(group => {
     let server1 = allocate_test_server()
     let server2 = allocate_test_server()
-    let port1 = server1.addr.port()
-    let port2 = server2.addr.port()
+    let port1 = server1.local_addr().port.to_int()
+    let port2 = server2.local_addr().port.to_int()
     let shutdown = @async.Queue(kind=Unbounded)
     let task1 = group.spawn(no_wait=true, () => app.serve_on(server1, shutdown~))
     let task2 = group.spawn(no_wait=true, () => app.serve_on(server2, shutdown~))
@@ -4140,14 +4188,14 @@ async test "serve_on_until broadcasts going-away close when the shutdown queue i
     defer client2.close()
 
     client1.send_text("left")
-    inspect(client1.recv().read_all().text(), content="left")
+    inspect(client1.recv().text.read_all(), content="left")
     client2.send_text("right")
-    inspect(client2.recv().read_all().text(), content="right")
+    inspect(client2.recv().text.read_all(), content="right")
 
     shutdown.close()
 
     try
-      @async.with_timeout_opt(300, () => client1.recv().read_all().text())
+      @async.with_timeout_opt(300, () => client1.recv().text.read_all())
     catch {
       @websocket.ConnectionClosed(GoingAway, Some(reason)) =>
         inspect(reason, content="websocket server shutdown")
@@ -4168,7 +4216,7 @@ async test "serve_on_until broadcasts going-away close when the shutdown queue i
     }
 
     try
-      @async.with_timeout_opt(300, () => client2.recv().read_all().text())
+      @async.with_timeout_opt(300, () => client2.recv().text.read_all())
     catch {
       @websocket.ConnectionClosed(GoingAway, Some(reason)) =>
         inspect(reason, content="websocket server shutdown")
@@ -4223,8 +4271,8 @@ async test "serve_on_until queue close stops remaining reused websocket servers 
   @async.with_task_group(group => {
     let server1 = allocate_test_server()
     let server2 = allocate_test_server()
-    let port1 = server1.addr.port()
-    let port2 = server2.addr.port()
+    let port1 = server1.local_addr().port.to_int()
+    let port2 = server2.local_addr().port.to_int()
     let shutdown = @async.Queue(kind=Unbounded)
     let task1 = group.spawn(no_wait=true, () => app.serve_on(server1, shutdown~))
     let task2 = group.spawn(no_wait=true, () => app.serve_on(server2, shutdown~))
@@ -4237,9 +4285,9 @@ async test "serve_on_until queue close stops remaining reused websocket servers 
     defer client2.close()
 
     client1.send_text("before-cancel")
-    inspect(client1.recv().read_all().text(), content="before-cancel")
+    inspect(client1.recv().text.read_all(), content="before-cancel")
     debug_inspect(
-      @async.with_timeout_opt(100, () => client2.recv().read_all().text()),
+      @async.with_timeout_opt(100, () => client2.recv().text.read_all()),
       content="None",
     )
 
@@ -4249,7 +4297,7 @@ async test "serve_on_until queue close stops remaining reused websocket servers 
       Some(()),
     )
     try
-      @async.with_timeout_opt(300, () => client1.recv().read_all().text())
+      @async.with_timeout_opt(300, () => client1.recv().text.read_all())
     catch {
       @websocket.ConnectionClosed(GoingAway, Some(reason)) =>
         inspect(reason, content="websocket server shutdown")
@@ -4271,11 +4319,11 @@ async test "serve_on_until queue close stops remaining reused websocket servers 
     }
 
     client2.send_text("after-cancel")
-    inspect(client2.recv().read_all().text(), content="after-cancel")
+    inspect(client2.recv().text.read_all(), content="after-cancel")
 
     shutdown.close()
     try
-      @async.with_timeout_opt(300, () => client2.recv().read_all().text())
+      @async.with_timeout_opt(300, () => client2.recv().text.read_all())
     catch {
       @websocket.ConnectionClosed(GoingAway, Some(reason)) =>
         inspect(reason, content="websocket server shutdown")
@@ -4325,8 +4373,8 @@ async test "serve_on_until shutdown signal wakes one reused websocket server" {
   @async.with_task_group(group => {
     let server1 = allocate_test_server()
     let server2 = allocate_test_server()
-    let port1 = server1.addr.port()
-    let port2 = server2.addr.port()
+    let port1 = server1.local_addr().port.to_int()
+    let port2 = server2.local_addr().port.to_int()
     let shutdown = @async.Queue(kind=Blocking(0))
     let task1 = group.spawn(no_wait=true, () => app.serve_on(server1, shutdown~))
     let task2 = group.spawn(no_wait=true, () => app.serve_on(server2, shutdown~))
@@ -4339,20 +4387,20 @@ async test "serve_on_until shutdown signal wakes one reused websocket server" {
     defer client2.close()
 
     client1.send_text("before-signal-1")
-    inspect(client1.recv().read_all().text(), content="before-signal-1")
+    inspect(client1.recv().text.read_all(), content="before-signal-1")
     client2.send_text("before-signal-2")
-    inspect(client2.recv().read_all().text(), content="before-signal-2")
+    inspect(client2.recv().text.read_all(), content="before-signal-2")
 
     shutdown.put(())
     let client1_after = @async.with_timeout_opt(300, () => {
-      try client1.recv().read_all().text() catch {
+      try client1.recv().text.read_all() catch {
         err => Err(err)
       } noraise {
         text => Ok(text)
       }
     })
     let client2_after = @async.with_timeout_opt(300, () => {
-      try client2.recv().read_all().text() catch {
+      try client2.recv().text.read_all() catch {
         err => Err(err)
       } noraise {
         text => Ok(text)
@@ -4389,7 +4437,7 @@ async test "serve_on_until shutdown signal wakes one reused websocket server" {
           None => ()
         }
         client2.send_text("after-signal")
-        inspect(client2.recv().read_all().text(), content="after-signal")
+        inspect(client2.recv().text.read_all(), content="after-signal")
         try shutdown.try_put(()) catch {
           err =>
             fail(
@@ -4405,7 +4453,7 @@ async test "serve_on_until shutdown signal wakes one reused websocket server" {
         }
         match
           @async.with_timeout_opt(300, () => {
-            try client2.recv().read_all().text() catch {
+            try client2.recv().text.read_all() catch {
               err => Err(err)
             } noraise {
               text => Ok(text)
@@ -4463,7 +4511,7 @@ async test "serve_on_until shutdown signal wakes one reused websocket server" {
               None => ()
             }
             client1.send_text("after-signal")
-            inspect(client1.recv().read_all().text(), content="after-signal")
+            inspect(client1.recv().text.read_all(), content="after-signal")
             try shutdown.try_put(()) catch {
               err =>
                 fail(
@@ -4479,7 +4527,7 @@ async test "serve_on_until shutdown signal wakes one reused websocket server" {
             }
             match
               @async.with_timeout_opt(300, () => {
-                try client1.recv().read_all().text() catch {
+                try client1.recv().text.read_all() catch {
                   err => Err(err)
                 } noraise {
                   text => Ok(text)
@@ -4545,8 +4593,8 @@ async test "serve_on_until queue close stops surviving reused websocket server a
   @async.with_task_group(group => {
     let server1 = allocate_test_server()
     let server2 = allocate_test_server()
-    let port1 = server1.addr.port()
-    let port2 = server2.addr.port()
+    let port1 = server1.local_addr().port.to_int()
+    let port2 = server2.local_addr().port.to_int()
     let shutdown = @async.Queue(kind=Blocking(0))
     let task1 = group.spawn(no_wait=true, () => app.serve_on(server1, shutdown~))
     let task2 = group.spawn(no_wait=true, () => app.serve_on(server2, shutdown~))
@@ -4559,20 +4607,20 @@ async test "serve_on_until queue close stops surviving reused websocket server a
     defer client2.close()
 
     client1.send_text("before-signal-1")
-    inspect(client1.recv().read_all().text(), content="before-signal-1")
+    inspect(client1.recv().text.read_all(), content="before-signal-1")
     client2.send_text("before-signal-2")
-    inspect(client2.recv().read_all().text(), content="before-signal-2")
+    inspect(client2.recv().text.read_all(), content="before-signal-2")
 
     shutdown.put(())
     let client1_after = @async.with_timeout_opt(300, () => {
-      try client1.recv().read_all().text() catch {
+      try client1.recv().text.read_all() catch {
         err => Err(err)
       } noraise {
         text => Ok(text)
       }
     })
     let client2_after = @async.with_timeout_opt(300, () => {
-      try client2.recv().read_all().text() catch {
+      try client2.recv().text.read_all() catch {
         err => Err(err)
       } noraise {
         text => Ok(text)
@@ -4609,11 +4657,11 @@ async test "serve_on_until queue close stops surviving reused websocket server a
           None => ()
         }
         client2.send_text("after-signal")
-        inspect(client2.recv().read_all().text(), content="after-signal")
+        inspect(client2.recv().text.read_all(), content="after-signal")
         shutdown.close()
         match
           @async.with_timeout_opt(300, () => {
-            try client2.recv().read_all().text() catch {
+            try client2.recv().text.read_all() catch {
               err => Err(err)
             } noraise {
               text => Ok(text)
@@ -4671,11 +4719,11 @@ async test "serve_on_until queue close stops surviving reused websocket server a
               None => ()
             }
             client1.send_text("after-signal")
-            inspect(client1.recv().read_all().text(), content="after-signal")
+            inspect(client1.recv().text.read_all(), content="after-signal")
             shutdown.close()
             match
               @async.with_timeout_opt(300, () => {
-                try client1.recv().read_all().text() catch {
+                try client1.recv().text.read_all() catch {
                   err => Err(err)
                 } noraise {
                   text => Ok(text)
@@ -4742,9 +4790,9 @@ async test "serve_on_until queue close broadcasts to remaining reused websocket 
     let server1 = allocate_test_server()
     let server2 = allocate_test_server()
     let server3 = allocate_test_server()
-    let port1 = server1.addr.port()
-    let port2 = server2.addr.port()
-    let port3 = server3.addr.port()
+    let port1 = server1.local_addr().port.to_int()
+    let port2 = server2.local_addr().port.to_int()
+    let port3 = server3.local_addr().port.to_int()
     let shutdown = @async.Queue(kind=Blocking(0))
     let task1 = group.spawn(no_wait=true, () => app.serve_on(server1, shutdown~))
     let task2 = group.spawn(no_wait=true, () => app.serve_on(server2, shutdown~))
@@ -4824,27 +4872,27 @@ async test "serve_on_until queue close broadcasts to remaining reused websocket 
     for i = 0; i < clients.length(); i = i + 1 {
       let text = "before-signal-\{i + 1}"
       clients[i].send_text(text)
-      inspect(clients[i].recv().read_all().text(), content=text)
+      inspect(clients[i].recv().text.read_all(), content=text)
     }
 
     shutdown.put(())
     let outcomes = [
       @async.with_timeout_opt(300, () => {
-        try client1.recv().read_all().text() catch {
+        try client1.recv().text.read_all() catch {
           err => Err(err)
         } noraise {
           text => Ok(text)
         }
       }),
       @async.with_timeout_opt(300, () => {
-        try client2.recv().read_all().text() catch {
+        try client2.recv().text.read_all() catch {
           err => Err(err)
         } noraise {
           text => Ok(text)
         }
       }),
       @async.with_timeout_opt(300, () => {
-        try client3.recv().read_all().text() catch {
+        try client3.recv().text.read_all() catch {
           err => Err(err)
         } noraise {
           text => Ok(text)
@@ -4881,7 +4929,7 @@ async test "serve_on_until queue close broadcasts to remaining reused websocket 
     for surviving_index in surviving_indexes {
       let text = "after-signal-\{surviving_index + 1}"
       clients[surviving_index].send_text(text)
-      inspect(clients[surviving_index].recv().read_all().text(), content=text)
+      inspect(clients[surviving_index].recv().text.read_all(), content=text)
     }
 
     for surviving_index in surviving_indexes {
@@ -4899,7 +4947,7 @@ async test "serve_on_until queue close broadcasts to remaining reused websocket 
     for surviving_index in surviving_indexes {
       expect_shutdown_close(
         @async.with_timeout_opt(300, () => {
-          try clients[surviving_index].recv().read_all().text() catch {
+          try clients[surviving_index].recv().text.read_all() catch {
             err => Err(err)
           } noraise {
             text => Ok(text)
